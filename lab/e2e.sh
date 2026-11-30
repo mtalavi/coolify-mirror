@@ -138,7 +138,8 @@ for i in $(seq 1 180); do
   up=$(on "$SRC" "docker ps --format '{{.Names}} {{.Status}}'" || true)
   if echo "$up" | grep -q "^web-$COMPOSE.*healthy" && echo "$up" | grep -q "^$PG .*healthy" && echo "$up" | grep -q "^$WEB" &&
     echo "$up" | grep -qE "^($RAW-web-1|web-$RAW)[^ ]* .*healthy" &&
-    { [ -z "$INFLUX" ] || echo "$up" | grep -q "^$INFLUX .*(healthy)"; }; then break; fi
+    { [ -z "$INFLUX" ] || echo "$up" | grep -q "^$INFLUX .*(healthy)"; } &&
+    { [ -z "$SVC" ] || echo "$up" | grep -q "^sleeper-$SVC .*Up"; }; then break; fi
   [ "$i" = 180 ] && { echo "$up"; docker exec -i "$SRC" bash -s <"$HERE/e2e_diag.sh" 2>&1 | sed 's/^/diag| /' || true; setup_fail "source resources did not start"; }
   sleep 5
 done

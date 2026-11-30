@@ -64,7 +64,7 @@ if [ "$(docker exec coolify-db psql -U coolify -d coolify -Atc "select to_regcla
   docker volume create e2e-external >/dev/null
   docker exec -e ACTION=volume -e WEB_UUID="$web" coolify php /tmp/e2e_coolify48.php
   raw48=$(printf 'services:\n  sleeper:\n    image: busybox:1.36\n    command: sleep infinity\n' | base64 -w0)
-  svc=$(api POST /services "{$common,\"name\":\"e2e-service\",\"docker_compose_raw\":\"$raw48\",\"instant_deploy\":false}" | jq -r .uuid)
+  svc=$(api POST /services "{$common,\"name\":\"e2e-service\",\"docker_compose_raw\":\"$raw48\",\"instant_deploy\":true}" | jq -r .uuid)
   docker exec -e ACTION=seed -e SVC_UUID="$svc" coolify php /tmp/e2e_coolify48.php
 fi
 
