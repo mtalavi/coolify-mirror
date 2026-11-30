@@ -253,7 +253,8 @@ else
   done
   got=$(on "$STORE" 'ls /root/backups')
   [ "$(echo "$got" | grep -c '\.cmb$')" = 1 ] && echo "ok  one backup kept at the destination: $got" || { echo "BAD destination holds: $got"; exit 1; }
-  echo "$got" | grep -q "coolify$V-" && echo "ok  the file name carries Coolify $V" || { echo "BAD name without the Coolify version: $got"; exit 1; }
+  # The name writes a pre-release such as 4.8.0-rc.1 as 4.8.0.rc.1: "-" separates its parts.
+  echo "$got" | grep -qF "coolify${V//-/.}-" && echo "ok  the file name carries Coolify $V" || { echo "BAD name without the Coolify version: $got"; exit 1; }
   left=$(on "$SRC" 'ls /data/coolify-mirror/backups/ | grep -c "\.cmb$" || true')
   [ "$left" = 0 ] && echo "ok  nothing left on the source after the checked upload" || { echo "BAD $left backup(s) left on the source"; exit 1; }
 
