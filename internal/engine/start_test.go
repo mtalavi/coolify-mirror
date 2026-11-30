@@ -33,6 +33,38 @@ func single(name, status string, exit int, health, restart string, restarts int)
 	return d
 }
 
+// replica is container n of an application with replicas (Coolify 4.8).
+func replica(project, deployTime string, n int) docker.Details {
+	d := ctr(deployTime, "running", 0, "healthy", "unless-stopped", 0)
+	d.Name = "/" + project + "-" + deployTime + "-" + string(rune('0'+n))
+	d.Config.Labels["com.docker.compose.project"] = project
+	return d
+}
+
+func TestComposeService(t *testing.T) {
+	for _, c := range []struct {
+		d    docker.Details
+		want string
+		gen  bool
+	}{
+		{ctr("web", "running", 0, "", "always", 0), "web", false},
+		{single("abc-20261008T010203", "running", 0, "", "always", 0), "abc-20261008T010203", true},
+		{replica("abc", "20261201T080000", 2), "abc-20261201T080000", true},
+		{func() docker.Details {
+			d := replica("abc", "20261201T080000", 1)
+			delete(d.Config.Labels, "com.docker.compose.project")
+			return d
+		}(), "abc-20261201T080000", true},
+	} {
+		if got, gen := composeService(c.d); got != c.want || gen != c.gen {
+			t.Errorf("%s: %q %v, want %q %v", c.d.Name, got, gen, c.want, c.gen)
+		}
+	}
+	if s := serviceName(replica("abc", "20261201T080000", 3)); s != "abc" {
+		t.Errorf("serviceName of a replica = %q", s)
+	}
+}
+
 func TestContainerState(t *testing.T) {
 	cases := []struct {
 		name string
@@ -90,6 +122,11 @@ func TestJudge(t *testing.T) {
 		{"compose service named like a deploy time", compose, []string{"worker-20261008T010203"}, false, "not created"},
 		{"4.4 container name prefix", []docker.Details{single("shop-api-20261008T010203", "running", 0, "healthy", "unless-stopped", 0)}, []string{"shop-api-20260908T141530"}, true, ""},
 		{"still starting", []docker.Details{ctr("app", "running", 0, "starting", "unless-stopped", 0)}, nil, false, "starting"},
+		// Coolify 4.8 replicas: <project>-<deploy time>-<n>, service <deploy time>.
+		{"replicas redeployed", []docker.Details{replica("abc", "20261201T080000", 1), replica("abc", "20261201T080000", 2)}, []string{"abc-20261128T101010"}, true, ""},
+		{"single container became replicas", []docker.Details{replica("abc", "20261201T080000", 1)}, []string{"abc-20261007T102424"}, true, ""},
+		{"replicas with a name prefix", []docker.Details{replica("shop", "20261201T080000", 1)}, []string{"shop-20261128T101010"}, true, ""},
+		{"replicas missing", []docker.Details{replica("other", "20261201T080000", 1)}, []string{"abc-20261128T101010"}, false, "not created: abc"},
 	}
 	for _, c := range cases {
 		ready, detail := judge(c.ds, c.expect)

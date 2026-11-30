@@ -111,7 +111,8 @@ fi
 log "seed the source"
 docker cp "$HERE/bootstrap.php" "$SRC:/root/bootstrap.php"
 docker cp "$HERE/e2e_compose.php" "$SRC:/root/e2e_compose.php"
-on "$SRC" 'docker cp /root/bootstrap.php coolify:/tmp/bootstrap.php && docker cp /root/e2e_compose.php coolify:/tmp/e2e_compose.php'
+docker cp "$HERE/e2e_coolify48.php" "$SRC:/root/e2e_coolify48.php"
+on "$SRC" 'docker cp /root/bootstrap.php coolify:/tmp/bootstrap.php && docker cp /root/e2e_compose.php coolify:/tmp/e2e_compose.php && docker cp /root/e2e_coolify48.php coolify:/tmp/e2e_coolify48.php'
 TOKEN=""
 for i in $(seq 1 30); do
   out=$(on "$SRC" 'docker exec -e LAB_PASSWORD=e2e-Pa55-word coolify php /tmp/bootstrap.php' 2>&1 || true)
@@ -122,8 +123,9 @@ done
 [ -n "$TOKEN" ] || { echo "$out" | tail -20; setup_fail "no API token"; }
 docker cp "$HERE/e2e_seed.sh" "$SRC:/root/e2e_seed.sh"
 seed=$(on "$SRC" "bash /root/e2e_seed.sh '$TOKEN' '$REPO' '$BRANCH'") || setup_fail "the source could not be seeded"
-eval "$(echo "$seed" | grep -E '^(COMPOSE|RAW|PG|MY|WEB)=')"
-echo "compose=$COMPOSE raw=$RAW pg=$PG mariadb=$MY web=$WEB"
+INFLUX="" SVC=""
+eval "$(echo "$seed" | grep -E '^(COMPOSE|RAW|PG|MY|WEB|INFLUX|SVC)=')"
+echo "compose=$COMPOSE raw=$RAW pg=$PG mariadb=$MY web=$WEB${INFLUX:+ influxdb=$INFLUX}${SVC:+ service=$SVC}"
 
 log "wait until everything runs on the source"
 # The compose test app refuses to start without data in its volume.
@@ -135,7 +137,8 @@ done
 for i in $(seq 1 180); do
   up=$(on "$SRC" "docker ps --format '{{.Names}} {{.Status}}'" || true)
   if echo "$up" | grep -q "^web-$COMPOSE.*healthy" && echo "$up" | grep -q "^$PG .*healthy" && echo "$up" | grep -q "^$WEB" &&
-    echo "$up" | grep -qE "^($RAW-web-1|web-$RAW)[^ ]* .*healthy"; then break; fi
+    echo "$up" | grep -qE "^($RAW-web-1|web-$RAW)[^ ]* .*healthy" &&
+    { [ -z "$INFLUX" ] || echo "$up" | grep -q "^$INFLUX .*(healthy)"; }; then break; fi
   [ "$i" = 180 ] && { echo "$up"; docker exec -i "$SRC" bash -s <"$HERE/e2e_diag.sh" 2>&1 | sed 's/^/diag| /' || true; setup_fail "source resources did not start"; }
   sleep 5
 done
@@ -158,6 +161,14 @@ on "$SRC" "docker exec \$(docker ps -q --filter name=^$WEB) sh -c 'echo $MARK > 
 on "$SRC" "docker exec $PG psql -U e2e -d e2e -v ON_ERROR_STOP=1 -c 'create table t(x int); insert into t select generate_series(1,1234)'" >/dev/null
 for c in "$SRC" "$DST"; do docker cp "$HERE/e2e_mariadb.sh" "$c:/root/e2e_mariadb.sh"; done
 on "$SRC" "bash /root/e2e_mariadb.sh $MY seed" || setup_fail "the source MariaDB could not be seeded"
+# Coolify 4.8+: InfluxDB points, and a file in the existing (external) volume.
+EMARK=""
+if [ -n "$INFLUX" ]; then
+  for c in "$SRC" "$DST"; do docker cp "$HERE/e2e_influx.sh" "$c:/root/e2e_influx.sh"; done
+  on "$SRC" "bash /root/e2e_influx.sh $INFLUX seed" || setup_fail "the source InfluxDB could not be seeded"
+  EMARK="external-$(date +%s)-$RANDOM"
+  on "$SRC" "docker exec \$(docker ps -q --filter name=^$WEB) sh -c 'echo $EMARK > /ext/ext.txt'" || setup_fail "the existing volume is not mounted in the web app"
+fi
 
 # Compare contents, not just the number of rows (equal counts can hide damage).
 data_digest() {
@@ -167,6 +178,7 @@ PG_DIGEST=$(data_digest "$SRC")
 [ -n "$PG_DIGEST" ] || setup_fail "no source database checksum"
 for c in "$SRC" "$DST"; do
   docker cp "$HERE/e2e_metadata.php" "$c:/root/e2e_metadata.php"
+  docker cp "$HERE/e2e_coolify48.php" "$c:/root/e2e_coolify48.php"
   on "$c" 'docker cp /root/e2e_metadata.php coolify:/tmp/e2e_metadata.php'
 done
 on "$SRC" "docker exec -e ACTION=seed -e APP_UUID=$COMPOSE -e WEB_UUID=$WEB -e LAB_COOLIFY_VERSION=$V coolify php /tmp/e2e_metadata.php"
@@ -319,8 +331,18 @@ got=$(data_digest "$DST" || true)
 [ "$got" = "$PG_DIGEST" ] && echo "ok  database contents checksum" || { echo "BAD database contents checksum"; fail=1; }
 
 # A full restore may recreate the Coolify container, so copy the verifier again.
-on "$DST" 'docker cp /root/e2e_metadata.php coolify:/tmp/e2e_metadata.php'
+on "$DST" 'docker cp /root/e2e_metadata.php coolify:/tmp/e2e_metadata.php && docker cp /root/e2e_coolify48.php coolify:/tmp/e2e_coolify48.php'
 on "$DST" "docker exec -e ACTION=verify -e APP_UUID=$COMPOSE -e WEB_UUID=$WEB -e MODE=$MODE -e LAB_COOLIFY_VERSION=$V coolify php /tmp/e2e_metadata.php" || fail=1
+if [ -n "$INFLUX" ]; then
+  on "$DST" "bash /root/e2e_influx.sh $INFLUX verify" && echo "ok  InfluxDB points, read with the restored admin token" || { echo "BAD InfluxDB data or token"; fail=1; }
+  got=$(on "$DST" "docker exec \$(docker ps -q --filter name=^$WEB) cat /ext/ext.txt" || true)
+  [ "$got" = "$EMARK" ] && echo "ok  file in the existing (external) volume" || { echo "BAD existing volume file: '$got' != '$EMARK'"; fail=1; }
+  got=$(on "$DST" "docker volume ls -q | grep e2e-external" || true)
+  [ "$got" = e2e-external ] && echo "ok  the existing volume kept its exact name" || { echo "BAD existing volume names on the target: '$got'"; fail=1; }
+fi
+if [ -n "$SVC" ]; then
+  on "$DST" "docker exec -e ACTION=verify -e SVC_UUID=$SVC -e WEB_UUID=$WEB coolify php /tmp/e2e_coolify48.php" || fail=1
+fi
 got=$(on "$DST" "docker exec \$(docker ps -q --filter name=^web-$COMPOSE) printenv SECRET_TOKEN" || true)
 [ "$got" = e2e-secret-token-42 ] && echo "ok  compose app secret" || { echo "BAD compose secret: $got"; fail=1; }
 got=$(on "$DST" "curl -fsS --resolve web.e2e.test:80:127.0.0.1 http://web.e2e.test/" || true)

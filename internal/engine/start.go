@@ -364,11 +364,58 @@ func describeState(d docker.Details) string {
 }
 
 func serviceName(d docker.Details) string {
-	s := d.Config.Labels["com.docker.compose.service"]
-	if name := strings.TrimPrefix(d.Name, "/"); s == "" || s == name {
-		return stableService(name)
+	s, generated := composeService(d)
+	if generated {
+		return stableService(s)
 	}
 	return s
+}
+
+// replicaService is the compose service of an application with replicas
+// (Coolify 4.8+): its containers are <project>-<deploy time>-<n> and their
+// service is the deploy time alone.
+var replicaService = regexp.MustCompile(`^(\d{12}|\d{8}T\d{6})$`)
+
+// composeService returns the compose service of a container, and whether it
+// is a generated name that ends with the deploy time (a single-container
+// application), which changes with every deployment. The replicas of an
+// application are named like its single container would be.
+func composeService(d docker.Details) (string, bool) {
+	svc := d.Config.Labels["com.docker.compose.service"]
+	name := strings.TrimPrefix(d.Name, "/")
+	switch {
+	case svc == "" || svc == name:
+		return name, true
+	case replicaService.MatchString(svc):
+		project := d.Config.Labels["com.docker.compose.project"]
+		if project == "" {
+			project, _, _ = strings.Cut(name, "-"+svc)
+		}
+		return project + "-" + svc, true
+	}
+	return svc, false
+}
+
+// OwnContainers lists the containers of a resource (docker ps -a): those of
+// its compose project, which is its uuid, and those Coolify labels with the
+// uuid of an application. An application with replicas and a container name
+// prefix (Coolify 4.8+) runs under the prefix as its compose project.
+func OwnContainers(ctx context.Context, uuid string, filters ...string) ([]docker.Container, error) {
+	var out []docker.Container
+	seen := map[string]bool{}
+	for _, label := range []string{"com.docker.compose.project", "coolify.applicationUuid"} {
+		cs, err := docker.Containers(ctx, append([]string{"label=" + label + "=" + uuid}, filters...)...)
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range cs {
+			if !seen[c.ID] {
+				seen[c.ID] = true
+				out = append(out, c)
+			}
+		}
+	}
+	return out, nil
 }
 
 // deploySuffix is the deployment time Coolify appends to container (and,
@@ -383,7 +430,7 @@ func stableService(s string) string { return deploySuffix.ReplaceAllString(s, ""
 // resourceContainers inspects the containers of a resource (preview
 // deployments are not part of the mirror).
 func resourceContainers(ctx context.Context, uuid string) ([]docker.Details, error) {
-	cs, err := docker.Containers(ctx, "label=com.docker.compose.project="+uuid)
+	cs, err := OwnContainers(ctx, uuid)
 	if err != nil {
 		return nil, err
 	}
@@ -408,11 +455,9 @@ func judge(ds []docker.Details, expect []string) (ready bool, detail string) {
 	have, generated := map[string]bool{}, map[string]bool{}
 	var bad, starting []string
 	for _, d := range ds {
-		svc := d.Config.Labels["com.docker.compose.service"]
-		name := strings.TrimPrefix(d.Name, "/")
-		if svc == "" || svc == name {
-			generated[stableService(name)] = true
-			svc = name
+		svc, gen := composeService(d)
+		if gen {
+			generated[stableService(svc)] = true
 		}
 		have[svc] = true
 		switch containerState(d) {

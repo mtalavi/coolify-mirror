@@ -152,6 +152,13 @@ func (c *collector) collect(roots []coolify.Resource) error {
 		if _, err := c.fetch("scheduled_tasks", "t.service_id IN "+coolify.SQLIntList(ids)); err != nil {
 			return err
 		}
+		// The compose before each template update, for "revert" (4.8+).
+		// Coolify lists them newest id first: keep their order for the new ids.
+		if c.in.HasTable(c.ctx, "service_template_revisions") {
+			if _, err := c.fetch("service_template_revisions", "t.service_id IN "+coolify.SQLIntList(ids)+" ORDER BY t.id"); err != nil {
+				return err
+			}
+		}
 		saIDs, sdIDs := idsOf(sa, "id"), idsOf(sd, "id")
 		envWhere = append(envWhere, morphWhere("resourceable_type", "resourceable_id", coolify.MorphService, ids))
 		tagWhere = append(tagWhere, morphWhere("taggable_type", "taggable_id", coolify.MorphService, ids))

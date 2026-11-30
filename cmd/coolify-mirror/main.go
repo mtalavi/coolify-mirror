@@ -20,7 +20,6 @@ import (
 	"github.com/mtalavi/coolify-mirror/internal/archive"
 	"github.com/mtalavi/coolify-mirror/internal/coolify"
 	"github.com/mtalavi/coolify-mirror/internal/dbx"
-	"github.com/mtalavi/coolify-mirror/internal/docker"
 	"github.com/mtalavi/coolify-mirror/internal/engine"
 	"github.com/mtalavi/coolify-mirror/internal/run"
 	"github.com/mtalavi/coolify-mirror/internal/transfer"
@@ -1120,7 +1119,7 @@ func cmdStartAll(ctx context.Context) error {
 		if !r.Local() {
 			continue
 		}
-		cs, err := docker.Containers(ctx, "label=com.docker.compose.project="+r.UUID, "status=running")
+		cs, err := engine.OwnContainers(ctx, r.UUID, "status=running")
 		if err == nil && len(cs) > 0 {
 			continue
 		}

@@ -23,7 +23,7 @@ Current version: 1.10.6. Tested with Coolify 4.3.23, 4.3.24, 4.4.2, 4.4.6, 4.4.7
 ## What moves
 
 - Projects, environments, applications, services and databases, with their env vars, secrets, tags, storages, scheduled tasks and backup schedules
-- PostgreSQL, MySQL and MariaDB as native dumps taken while they run (with every database account, its password and grants); Redis, MongoDB, ClickHouse and SQLite data copied as files; Docker volumes and host folders
+- PostgreSQL, MySQL and MariaDB as native dumps taken while they run (with every database account, its password and grants); Redis, MongoDB, ClickHouse, SQLite and InfluxDB data copied as files; Docker volumes and host folders
 - The exact Docker images that run (no rebuild needed), domains, proxy settings, Git sources and keys, S3 storages, secret-manager links (Vault, Doppler, Infisical)
 - Whole-server mode: the Coolify database, users, settings, keys, proxy and certificates, every volume and image (onto an empty Coolify only)
 

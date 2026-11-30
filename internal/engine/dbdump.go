@@ -24,6 +24,18 @@ import (
 // not depend on the on-disk format. On restore the data volume is created
 // empty, the same image initialises it with the same credentials in a
 // temporary container, and the dump is loaded before Coolify starts anything.
+//
+// Every other engine (Redis, MongoDB, ClickHouse, SQLite, InfluxDB 2, ...) is
+// copied as files while its containers are frozen (or stopped), which is the
+// state a power cut leaves behind. InfluxDB 2 in particular is copied this
+// way, not with `influx backup`/`influx restore`: its BoltDB metadata is
+// written copy-on-write behind an fsync'd meta page and its time series are
+// TSM files plus a write-ahead log replayed at start, so a frozen copy of both
+// volumes (data and config) opens cleanly. `influx restore --full` would also
+// need a running, already set up server and its operator token on the target;
+// the copied volumes instead carry the same users and tokens, among them the
+// admin token Coolify keeps and passes as DOCKER_INFLUXDB_INIT_ADMIN_TOKEN,
+// so the restored row and the restored data agree.
 
 // Database engines handled with native dumps.
 const (
