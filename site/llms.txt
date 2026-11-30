@@ -2,7 +2,7 @@
 
 > Coolify Mirror (coolify-mirror) is a free, open-source (MIT) command-line tool that migrates Coolify apps between servers. It backs up one app, one or more projects, or a whole Coolify server, and restores it on another Coolify with one pasted command. Apps, databases, volumes, environment variables, secrets, domains, images and proxy settings arrive running and verified. Works with Coolify v4.3, v4.4, v4.5, v4.6 and v4.7 (both servers on the same version), on Linux amd64 and arm64. Not affiliated with Coolify or coolLabs.
 
-Current version: 1.10.6. Tested with Coolify 4.3.23, 4.3.24, 4.4.2, 4.4.6, 4.4.7, 4.5.0, 4.5.1, 4.5.3, 4.6.0, 4.7.0, 4.7.3, 4.7.5, 4.7.6, 4.7.7, 4.7.8, 4.7.9 and 4.7.10; every new Coolify release is tested automatically every day.
+Current version: 1.10.7. Tested with Coolify 4.3.23, 4.3.24, 4.4.2, 4.4.6, 4.4.7, 4.5.0, 4.5.1, 4.5.3, 4.6.0, 4.7.0, 4.7.3, 4.7.5, 4.7.6, 4.7.7, 4.7.8, 4.7.9 and 4.7.10; every new Coolify release is tested automatically every day.
 
 ## How to migrate Coolify to a new server
 
@@ -67,6 +67,10 @@ Coolify 4.7.7 to 4.7.10 (2026-11-25 to 2026-11-28) add compose include files (Co
 ## Coolify 4.7.6 validation
 
 Coolify 4.7.6 (2026-11-19) only updates the panel image: PHP, nginx and a PHP-FPM listener bound to loopback, with no database or application change. Mirror 1.10.4 passed the real selective and full off-site restore lab on fresh 4.7.6 installs unchanged; no new release was needed.
+
+## Mirror 1.10.7
+
+Mirror 1.10.7 (2026-11-30): Ready for Coolify 4.8 (checked against 4.8.0-rc.1), with no change for 4.7 and older. InfluxDB 2 databases are part of a selective backup: their data and config volumes are copied while the container is frozen, so the same users and admin token come back and the password and token are re-encrypted for the new server. The template history of a service (Coolify's revert) moves with its service. An existing (external) Docker volume keeps its name, and a copy on the same server shares it instead of overwriting the original's data. Applications with several replicas are found and checked after the start. A coolify.json key already used in the target environment is cleared with a note. The real restore lab seeds all of this on 4.8.0-rc.1 (500 InfluxDB points read back with the restored token) and still passes on 4.7.10.
 
 ## Mirror 1.10.6
 
