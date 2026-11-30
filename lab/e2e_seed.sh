@@ -6,7 +6,9 @@
 #     file kept on the server, its own Traefik labels with the domain;
 #   - a standalone Postgres with rows;
 #   - a standalone MariaDB with an account added after its first start;
-#   - a Docker image app (nginx) with a volume and a domain.
+#   - a Docker image app (nginx) with a volume and a domain;
+#   - on Coolify 4.8+: an InfluxDB 2 database, an existing (external) volume
+#     on the web app and a service with template revisions.
 # Prints the uuids as KEY=VALUE lines.
 set -euo pipefail
 TOKEN="$1"
@@ -53,6 +55,19 @@ web=$(api POST /applications/dockerimage "{$common,\"name\":\"e2e-web\",\"docker
   \"ports_exposes\":\"80\",\"domains\":\"http://nginx.e2e.test\",\"instant_deploy\":false}" | jq -r .uuid)
 api POST "/applications/$web/storages" '{"type":"persistent","name":"e2e-html","mount_path":"/usr/share/nginx/html"}' >/dev/null
 
+# Coolify 4.8+: an InfluxDB 2 database, an existing Docker volume mounted into
+# the web app (is_external: the name must stay as it is), and a service whose
+# template revisions ("revert") must travel with it.
+influx="" svc=""
+if [ "$(docker exec coolify-db psql -U coolify -d coolify -Atc "select to_regclass('public.standalone_influxdbs') is not null")" = t ]; then
+  influx=$(api POST /databases/influxdb "{$common,\"name\":\"e2e-influx\",\"instant_deploy\":true}" | jq -r .uuid)
+  docker volume create e2e-external >/dev/null
+  docker exec -e ACTION=volume -e WEB_UUID="$web" coolify php /tmp/e2e_coolify48.php
+  raw48=$(printf 'services:\n  sleeper:\n    image: busybox:1.36\n    command: sleep infinity\n' | base64 -w0)
+  svc=$(api POST /services "{$common,\"name\":\"e2e-service\",\"docker_compose_raw\":\"$raw48\",\"instant_deploy\":true}" | jq -r .uuid)
+  docker exec -e ACTION=seed -e SVC_UUID="$svc" coolify php /tmp/e2e_coolify48.php
+fi
+
 api POST "/applications/$compose/start" >/dev/null
 api POST "/applications/$web/start" >/dev/null
 api POST "/applications/$raw/start" >/dev/null
@@ -61,3 +76,6 @@ echo "RAW=$raw"
 echo "PG=$pg"
 echo "MY=$my"
 echo "WEB=$web"
+[ -n "$influx" ] && echo "INFLUX=$influx"
+[ -n "$svc" ] && echo "SVC=$svc"
+true

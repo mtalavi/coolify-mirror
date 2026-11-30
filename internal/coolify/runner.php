@@ -33,6 +33,7 @@ function cm_database_models(): array
         'standalone_dragonflies' => App\Models\StandaloneDragonfly::class,
         'standalone_clickhouses' => App\Models\StandaloneClickhouse::class,
         'standalone_sqlites' => App\Models\StandaloneSqlite::class, // Coolify 4.4+
+        'standalone_influxdbs' => App\Models\StandaloneInfluxdb::class, // Coolify 4.8+
     ];
 }
 
@@ -155,7 +156,7 @@ function cm_raw_env_files(Application $application): array
 // Database types that only newer Coolify versions have.
 function cm_optional_database_tables(): array
 {
-    return ['standalone_sqlites'];
+    return ['standalone_sqlites', 'standalone_influxdbs'];
 }
 
 $action = getenv('CM_ACTION') ?: '';

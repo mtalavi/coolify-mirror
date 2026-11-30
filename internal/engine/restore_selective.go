@@ -42,6 +42,9 @@ type SelectiveRestore struct {
 	sql       string
 	decisions map[string]dbx.Decision
 	shared    map[string]bool // host paths not restored (shared with the original of a copy)
+	// sharedVols: source volumes not restored, because a copy mounts the
+	// same volume as its original (an existing Docker volume in Coolify 4.8+).
+	sharedVols map[string]bool
 }
 
 // HostPath is a bind-mount directory the restore will write.
@@ -110,13 +113,20 @@ func (s *SelectiveRestore) Build(ctx context.Context, decisions map[string]dbx.D
 	}
 	s.Plan, s.sql = plan, sql
 
-	s.ExistingVolumes = nil
+	s.ExistingVolumes, s.sharedVols = nil, map[string]bool{}
 	for _, v := range s.F.Manifest.Volumes {
 		if s.skipOwner(v.Owner) {
 			continue
 		}
 		name := plan.Rename(v.Name)
 		if ex, _ := docker.InspectVolume(ctx, name); ex != nil {
+			if name == v.Name && s.decisions[v.Owner] == dbx.NewCopy {
+				// The copy mounts the same volume as the original, which
+				// keeps running (Coolify clones an existing volume this way
+				// too): never overwrite it.
+				s.sharedVols[v.Name] = true
+				continue
+			}
 			s.ExistingVolumes = append(s.ExistingVolumes, name)
 		}
 	}
@@ -228,7 +238,11 @@ func (s *SelectiveRestore) Apply(ctx context.Context, pr *Progress) (rep *Restor
 	}
 	volSteps := map[string]*Step{}
 	for _, v := range man.Volumes {
-		if !s.skipOwner(v.Owner) {
+		switch {
+		case s.skipOwner(v.Owner):
+		case s.sharedVols[v.Name]:
+			pr.Add("Volume "+v.Name, v.Size).SkipStep("shared with the original - kept as it is")
+		default:
 			volSteps[v.Name] = pr.Add("Volume "+plan.Rename(v.Name), v.Size)
 		}
 	}
@@ -238,7 +252,7 @@ func (s *SelectiveRestore) Apply(ctx context.Context, pr *Progress) (rep *Restor
 	}
 	dumpSteps := map[string]*Step{}
 	for _, d := range man.Dumps {
-		if !s.skipOwner(d.Owner) {
+		if !s.skipOwner(d.Owner) && !s.sharedVols[d.Volume] {
 			dumpSteps[d.Container] = pr.Add("Load database dump "+plan.Rename(d.Container), d.Size)
 		}
 	}
@@ -277,7 +291,7 @@ func (s *SelectiveRestore) Apply(ctx context.Context, pr *Progress) (rep *Restor
 			return plan.Rename(p.Path), pathReplace
 		},
 		VolumeTarget: func(v VolumeEntry) (VolumeEntry, bool) {
-			if s.skipOwner(v.Owner) {
+			if s.skipOwner(v.Owner) || s.sharedVols[v.Name] {
 				return v, false
 			}
 			t := v
@@ -292,7 +306,7 @@ func (s *SelectiveRestore) Apply(ctx context.Context, pr *Progress) (rep *Restor
 		VolStep:    func(v VolumeEntry) *Step { return volSteps[v.Name] },
 		ImageStep:  func(i int) *Step { return imgSteps[i] },
 		Dumps:      &dumps,
-		DumpWanted: func(d DumpEntry) bool { return !s.skipOwner(d.Owner) },
+		DumpWanted: func(d DumpEntry) bool { return !s.skipOwner(d.Owner) && !s.sharedVols[d.Volume] },
 		OnEntry: func(h *tar.Header, r io.Reader) (bool, error) {
 			if h.Name != entryDockerConfig {
 				return false, nil

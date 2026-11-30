@@ -37,6 +37,9 @@ type TargetState struct {
 	TagsByName        map[string]int64
 	SharedKeys        map[string]bool // type|scope id|key
 	InternalHosts     []string        // Settings > Advanced: allowed internal hosts
+	// ConfigKeys: table -> "environment id|config_key" already taken on the
+	// target (coolify.json, 4.8+: unique per table and environment).
+	ConfigKeys map[string]map[string]bool
 }
 
 // PlannedResource is a resource as it will exist on the target.
@@ -175,8 +178,30 @@ func LoadTarget(ctx context.Context, in *coolify.Instance, ex *Export, teamID in
 	for _, s := range shared {
 		ts.SharedKeys[sharedScopeKey(s.Type, s.Team, s.Project, s.Env, s.Server, s.Key)] = true
 	}
+
+	ts.ConfigKeys = map[string]map[string]bool{}
+	for table := range ex.Tables {
+		if !isResourceTable(table) || cols[table]["config_key"] == "" || cols[table]["environment_id"] == "" {
+			continue
+		}
+		// Soft-deleted rows count: the unique index covers them too.
+		var keys []struct {
+			Env int64  `json:"environment_id"`
+			Key string `json:"config_key"`
+		}
+		q := fmt.Sprintf("SELECT environment_id, config_key FROM %s WHERE config_key IS NOT NULL AND environment_id IS NOT NULL", coolify.SQLIdent(table))
+		if err := in.Query(ctx, q, &keys); err != nil {
+			return nil, err
+		}
+		ts.ConfigKeys[table] = map[string]bool{}
+		for _, k := range keys {
+			ts.ConfigKeys[table][configKeyOf(k.Env, k.Key)] = true
+		}
+	}
 	return ts, nil
 }
+
+func configKeyOf(env int64, key string) string { return strconv.FormatInt(env, 10) + "|" + key }
 
 func sharedScopeKey(typ string, team, project, env, server *int64, key string) string {
 	v := func(p *int64) string {
@@ -410,6 +435,25 @@ func BuildPlan(ex *Export, ts *TargetState, onConflict func(coolify.Resource) De
 	}
 	p.rows = kept
 
+	// 5b. coolify.json keys (4.8+) are unique per table and environment. A key
+	// that the target environment already uses (by the original of a copy,
+	// say) is cleared: the restored resource is then not managed by the file.
+	taken := map[string]bool{} // table|env|key planned so far (ts stays unchanged)
+	for _, pr := range p.rows {
+		key, _ := pr.row["config_key"].(string)
+		env, ok := Int64(pr.row["environment_id"])
+		if key == "" || !ok || !isResourceTable(pr.table) {
+			continue
+		}
+		k := configKeyOf(p.idMap["environments"][env], key)
+		if ts.ConfigKeys[pr.table][k] || taken[pr.table+"|"+k] {
+			pr.row["config_key"] = nil
+			p.Notes = append(p.Notes, fmt.Sprintf("%s: its coolify.json key %q is already used in that environment here - cleared, so the file does not manage it", pr.row["name"], key))
+			continue
+		}
+		taken[pr.table+"|"+k] = true
+	}
+
 	// 6. Resources as they will exist on the target.
 	lastDeploy := map[string]coolify.Row{}
 	for _, pr := range p.rows {
@@ -617,6 +661,8 @@ func (o *ownerIndex) rootOf(table string, row coolify.Row) string {
 		if r := parent("applications", row["application_id"]); r != "" {
 			return r
 		}
+		return parent("services", row["service_id"])
+	case "service_template_revisions":
 		return parent("services", row["service_id"])
 	case "environment_variables", "secret_manager_links":
 		return morph("resourceable_type", "resourceable_id")

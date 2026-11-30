@@ -424,7 +424,7 @@ func (b *backupper) discoverSelective(ctx context.Context) error {
 
 // fromContainers adds named volumes and images used by a resource's containers.
 func (b *backupper) fromContainers(ctx context.Context, r coolify.Resource) error {
-	cs, err := docker.Containers(ctx, "label=com.docker.compose.project="+r.UUID)
+	cs, err := OwnContainers(ctx, r.UUID)
 	if err != nil {
 		return err
 	}
@@ -493,7 +493,7 @@ func deployedImages(refs []string, uuid, commit string) []string {
 func (b *backupper) recordRuntime(ctx context.Context, rs []coolify.Resource) {
 	b.man.Runtime = map[string][]string{}
 	for _, r := range rs {
-		cs, err := docker.Containers(ctx, "label=com.docker.compose.project="+r.UUID)
+		cs, err := OwnContainers(ctx, r.UUID)
 		if err != nil {
 			continue
 		}
@@ -506,10 +506,7 @@ func (b *backupper) recordRuntime(ctx context.Context, rs []coolify.Resource) {
 		ds, _ := docker.Inspect(ctx, ids...)
 		var up, bad []string
 		for _, d := range ds {
-			svc := d.Config.Labels["com.docker.compose.service"]
-			if svc == "" {
-				svc = strings.TrimPrefix(d.Name, "/")
-			}
+			svc, _ := composeService(d)
 			switch containerState(d) {
 			case stateUp, stateDone:
 				up = append(up, svc)
@@ -721,7 +718,7 @@ func (b *backupper) planDumps(ctx context.Context, owners []string) {
 		}
 	}
 	for _, owner := range owners {
-		cs, err := docker.Containers(ctx, "label=com.docker.compose.project="+owner, "status=running")
+		cs, err := OwnContainers(ctx, owner, "status=running")
 		if err != nil {
 			continue
 		}

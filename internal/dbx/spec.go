@@ -65,9 +65,12 @@ var foreignKeys = map[string][]fk{
 		{Col: "server_id", Table: refServer},
 		{Col: "destination_id", MorphCol: "destination_type"},
 	},
-	"service_applications":  {{Col: "service_id", Table: "services"}},
-	"service_databases":     {{Col: "service_id", Table: "services"}},
-	"environment_variables": {{Col: "resourceable_id", MorphCol: "resourceable_type"}},
+	"service_applications": {{Col: "service_id", Table: "services"}},
+	"service_databases":    {{Col: "service_id", Table: "services"}},
+	// The compose of a service before a template update (4.8+): "revert" in
+	// Coolify needs them, so they travel with their service.
+	"service_template_revisions": {{Col: "service_id", Table: "services"}},
+	"environment_variables":      {{Col: "resourceable_id", MorphCol: "resourceable_type"}},
 	"local_persistent_volumes": {
 		{Col: "resource_id", MorphCol: "resource_type"},
 		// The volume of a SQLite database connected to an application (4.4+).
@@ -123,7 +126,7 @@ var insertOrder = func() []string {
 		order = append(order, d.Table)
 	}
 	return append(order,
-		"services", "service_applications", "service_databases",
+		"services", "service_applications", "service_databases", "service_template_revisions",
 		"applications", "application_settings", "application_deployment_queues",
 		"environment_variables", "secret_manager_links", "local_persistent_volumes", "local_file_volumes",
 		"scheduled_tasks", "scheduled_database_backups", "scheduled_volume_backups",
@@ -140,7 +143,7 @@ func uuidColumn(table string) string {
 	switch table {
 	case "application_deployment_queues":
 		return "deployment_uuid"
-	case "taggables", "project_settings", "application_settings":
+	case "taggables", "project_settings", "application_settings", "service_template_revisions":
 		return ""
 	}
 	return "uuid"

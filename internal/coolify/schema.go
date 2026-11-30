@@ -36,12 +36,16 @@ var DatabaseKinds = []DatabaseKind{
 	{"standalone_dragonflies", "dragonfly", `App\Models\StandaloneDragonfly`, ""},
 	{"standalone_clickhouses", "clickhouse", `App\Models\StandaloneClickhouse`, ""},
 	{"standalone_sqlites", "sqlite", `App\Models\StandaloneSqlite`, "4.4.0"},
+	// InfluxDB 2. Its data and config volumes are copied as files with the
+	// chosen consistency mode, like MongoDB or ClickHouse (see dbdump.go).
+	{"standalone_influxdbs", "influxdb", `App\Models\StandaloneInfluxdb`, "4.8.0"},
 }
 
 // OptionalTables are tables that only newer Coolify versions have (the tool
 // still supports versions without them).
 var OptionalTables = map[string]bool{
-	"standalone_sqlites": true, "integration_tokens": true, "secret_manager_links": true,
+	"standalone_sqlites": true, "standalone_influxdbs": true, "service_template_revisions": true,
+	"integration_tokens": true, "secret_manager_links": true,
 	"image_scan_policies": true, "image_scan_ignores": true,
 	"scheduled_database_backup_s3_storage": true, "scheduled_volume_backup_s3_storage": true,
 }

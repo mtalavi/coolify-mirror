@@ -39,7 +39,11 @@ func driftIgnored(table string) bool {
 }
 
 var driftReasons = map[string]string{
-	"application_previews":    "preview deployments (pull requests) are not carried",
+	"application_previews": "preview deployments (pull requests) are not carried",
+	// coolify.json (4.8+): the link belongs to the whole environment, not to
+	// the selected resources, and would let a Git file change the target.
+	"environment_config_links": "the coolify.json link of the environment (Git sync) is not carried - " +
+		"the resources keep their coolify.json keys; link the environment again in Coolify on this server if wanted",
 	"additional_destinations": "additional servers of an application are not carried",
 	"managed_dns_record_references": "Cloudflare DNS records that Coolify manages are not carried (they point at this server) - " +
 		"after the move, point the domains at the new server (Coolify can create the records again on the Domains page)",
