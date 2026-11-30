@@ -493,7 +493,7 @@ Coolify ships often, and the tool relies on parts of it (database tables, PHP cl
 
 ## ⚠️ Limitations
 
-- Coolify **v4.3, v4.4, v4.5, v4.6 and v4.7** (tested with 4.3.23, 4.3.24, 4.4.2, 4.4.6, 4.4.7, 4.5.0, 4.5.1, 4.5.3, 4.6.0, 4.7.0, 4.7.3, 4.7.5 and 4.7.6); both servers must run **exactly the same** version (upgrade the older one first).
+- Coolify **v4.3, v4.4, v4.5, v4.6 and v4.7** (tested with 4.3.23, 4.3.24, 4.4.2, 4.4.6, 4.4.7, 4.5.0, 4.5.1, 4.5.3, 4.6.0, 4.7.0, 4.7.3, 4.7.5, 4.7.6, 4.7.7, 4.7.8, 4.7.9 and 4.7.10); both servers must run **exactly the same** version (upgrade the older one first).
 - MySQL/MariaDB dumps contain the user databases; extra database users created by hand (beyond the image's `MYSQL_USER`) are not recreated. PostgreSQL dumps include all roles.
 - Selective restores merge resources into the target team; they do not copy source users, team memberships or API tokens. Recreate any per-resource access grants on the target. Whole-server restores carry the database, including Coolify 4.6 token scopes and paused state.
 - Coolify 4.7 resource-specific vulnerability policies and ignores are carried. Inherited instance/team/server policies and team-wide ignores remain the target's in a selective restore; review those settings before deploying. Scan history is not carried selectively. Full restores carry the database.
@@ -508,6 +508,8 @@ Coolify ships often, and the tool relies on parts of it (database tables, PHP cl
 ---
 
 ## 🧪 Tested
+
+**Coolify 4.7.7–4.7.10 / Mirror 1.10.6:** Coolify 4.7.7 to 4.7.10 (2026-11-25 to 2026-11-28) add compose `include` files (Coolify saves them merged into one compose file), short-syntax volumes that take their host path from a variable (`local_file_volumes.variable_fs_path`), a foreign key from database backup executions to their schedule, an encrypted basic-auth password, per-service compose networks and Traefik 3.8 for new proxies. None of it changes what coolify-mirror reads or writes: both servers still run the same version, the mounted path of a file storage is the one backed up, execution history is not part of a selective restore, and encrypted values are re-encrypted generically. The selective and full off-site recovery lab passed on fresh installs of each version with the unchanged 1.10.6 binary, so no new release was needed.
 
 **Coolify 4.7.6 / Mirror 1.10.4:** Coolify 4.7.6 updates the panel image (PHP, nginx, PHP-FPM bound to loopback) and changes neither the database nor the application code. The same selective and full off-site recovery lab passed on fresh 4.7.6 installs with the unchanged 1.10.4 binary, so no new release was needed.
 

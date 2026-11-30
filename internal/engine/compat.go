@@ -33,7 +33,7 @@ import (
 //     (trial import, rollback, verification of the result) still runs.
 
 // TestedCoolify lists the Coolify versions this release was tested with.
-var TestedCoolify = []string{"4.3.23", "4.3.24", "4.4.2", "4.4.6", "4.4.7", "4.5.0", "4.5.1", "4.5.3", "4.6.0", "4.7.0", "4.7.3", "4.7.5", "4.7.6"}
+var TestedCoolify = []string{"4.3.23", "4.3.24", "4.4.2", "4.4.6", "4.4.7", "4.5.0", "4.5.1", "4.5.3", "4.6.0", "4.7.0", "4.7.3", "4.7.5", "4.7.6", "4.7.7", "4.7.8", "4.7.9", "4.7.10"}
 
 // RepoURL is the project's home page.
 const RepoURL = "https://github.com/mtalavi/coolify-mirror"
