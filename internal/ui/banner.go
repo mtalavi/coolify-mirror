@@ -96,7 +96,7 @@ func Banner() {
 
 	pill := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#0B1020")).Background(gradientAt(0.25)).Padding(0, 1)
 	fmt.Println()
-	fmt.Println("  " + pill.Render("v"+engine.Version) + "  " + sBold.Render("Move Coolify apps between servers — exactly as they run"))
+	fmt.Println("  " + pill.Render("v"+engine.Version) + "  " + sBold.Render("Backup, live backup and migration for Coolify"))
 	feats := []string{"selective or full", "data + databases", "no rebuild", "verified on arrival", "rollback"}
 	var fs []string
 	for i, f := range feats {

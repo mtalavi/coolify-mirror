@@ -191,10 +191,6 @@ EOF`
 
 // saveDump streams a native dump of the container into the archive.
 func saveDump(ctx context.Context, w *archive.Writer, d *DumpEntry, st *Step) error {
-	cmd := pgDumpCmd
-	if d.Engine == EngineMySQL {
-		cmd = mysqlDumpCmd
-	}
 	if err := os.MkdirAll(filepath.Join(HomeDir, "tmp"), 0o700); err != nil {
 		return err
 	}
@@ -203,15 +199,31 @@ func saveDump(ctx context.Context, w *archive.Writer, d *DumpEntry, st *Step) er
 		return err
 	}
 	defer func() { tmp.Close(); os.Remove(tmp.Name()) }()
-	cw := &countWriter{w: tmp, fn: st.Advance}
-	if _, err := run.Do(ctx, run.Spec{Name: "docker", Args: []string{"exec", d.Container, "sh", "-c", cmd}, Stdout: cw}); err != nil {
-		return fmt.Errorf("%s dump of %s: %w", d.Engine, d.Container, err)
+	if err := runDump(ctx, d, tmp, st); err != nil {
+		return err
 	}
 	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
+	return w.AddStream(d.entryName(), d.Size, tmp, nil)
+}
+
+// runDump writes the native dump of a running database to out and records
+// its size.
+func runDump(ctx context.Context, d *DumpEntry, out io.Writer, st *Step) error {
+	cmd := pgDumpCmd
+	if d.Engine == EngineMySQL {
+		cmd = mysqlDumpCmd
+	}
+	cw := &countWriter{w: out}
+	if st != nil {
+		cw.fn = st.Advance
+	}
+	if _, err := run.Do(ctx, run.Spec{Name: "docker", Args: []string{"exec", d.Container, "sh", "-c", cmd}, Stdout: cw}); err != nil {
+		return fmt.Errorf("%s dump of %s: %w", d.Engine, d.Container, err)
+	}
 	d.Size = cw.n
-	return w.AddStream(d.entryName(), cw.n, tmp, nil)
+	return nil
 }
 
 type countWriter struct {

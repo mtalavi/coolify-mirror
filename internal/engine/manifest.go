@@ -10,7 +10,7 @@ import (
 )
 
 // Version of this tool (set at build time with -ldflags).
-var Version = "1.10.7"
+var Version = "1.11.0"
 
 // FormatName identifies the backup layout.
 const FormatName = "github.com/mtalavi/coolify-mirror/1"
@@ -46,6 +46,12 @@ type Manifest struct {
 	Volumes     []VolumeEntry      `json:"volumes"`
 	Paths       []PathEntry        `json:"paths"`
 	Images      []ImageEntry       `json:"images"`
+	// LeftImages are the images a data backup (--images needed) did not
+	// store, with how each comes back: built from Git or pulled.
+	LeftImages []LeftImage `json:"left_images,omitempty"`
+	// Physical: volumes of databases saved as a base copy plus their change
+	// log (live backup with the change log option) instead of a dump.
+	Physical []string `json:"physical,omitempty"`
 	// RecoveryKeys are the public recovery keys the file is also encrypted
 	// to (it opens with any of their secret halves).
 	RecoveryKeys []string `json:"recovery_keys,omitempty"`

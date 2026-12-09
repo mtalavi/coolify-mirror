@@ -22,6 +22,7 @@ const (
 	BackupsDir  = "/data/coolify-mirror/backups"
 	IncomingDir = "/data/coolify-mirror/incoming"
 	LogsDir     = "/data/coolify-mirror/logs"
+	LiveDir     = "/data/coolify-mirror/live"
 	stateFile   = "/data/coolify-mirror/paused.json"
 )
 

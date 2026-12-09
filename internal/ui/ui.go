@@ -27,6 +27,7 @@ const (
 	actShare          = "share"
 	actFiles          = "files"
 	actAuto           = "auto"
+	actData           = "data"
 	actGuide          = "guide"
 	actQuit           = "quit"
 )
@@ -62,9 +63,10 @@ func Run(ctx context.Context) error {
 				Options(
 					mainOption("↑", "Back up apps", "pick projects: everything in them moves together", actBackupSelected),
 					mainOption("⇑", "Back up the whole server", "Coolify itself, its settings and every project", actBackupFull),
+					mainOption("◆", dataMenuName, "only volumes, databases, settings: once, scheduled, incremental or live", actData),
 					mainOption("↓", "Restore a backup", "type the share code from the other server", actRestore),
 					mainOption("↔", "Share a saved backup", "send a backup made earlier to another server", actShare),
-					mainOption("⟳", autoMenuName, "every night to Google Drive, S3, a folder… - back in minutes after losing the server", actAuto),
+					mainOption("⟳", autoMenuName, "to Google Drive, S3, a folder… - back in minutes after losing the server", actAuto),
 					mainOption("≡", filesMenuName, "see and delete old backups (all or some), safety copies", actFiles),
 					mainOption("?", "How it works", "step-by-step guide · "+strings.TrimPrefix(engine.SiteURL, "https://"), actGuide),
 					mainOption("×", "Quit", "", actQuit),
@@ -90,6 +92,8 @@ func Run(ctx context.Context) error {
 			}
 		case actShare:
 			err = shareExisting(ctx, in)
+		case actData:
+			err = dataBackup(ctx, in)
 		case actAuto:
 			err = automaticBackups(ctx, in)
 		case actFiles:

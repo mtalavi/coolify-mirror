@@ -81,6 +81,12 @@ jobs:
             E2E_MODE=offsite bash lab/e2e.sh "${{ steps.pick.outputs.coolify }}" dist/coolify-mirror-linux-amd64 2>&1 | tee -a e2e.log
             rc=$?
           fi
+          # Then the data backup, the incremental repository and the live backup (PostgreSQL
+          # followed by its change log), restored from the newest live snapshot.
+          if [ "$rc" = 0 ]; then
+            E2E_MODE=offsite E2E_DATA=1 E2E_INCR=1 E2E_LIVE=1 bash lab/e2e.sh "${{ steps.pick.outputs.coolify }}" dist/coolify-mirror-linux-amd64 2>&1 | tee -a e2e.log
+            rc=$?
+          fi
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
       - name: Publish the result
         if: steps.pick.outputs.skip != 'true'

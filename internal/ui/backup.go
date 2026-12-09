@@ -417,8 +417,12 @@ const (
 // reviewBackup shows what will be backed up and with which settings, then
 // asks to start, change the settings or go back. Nothing starts before that.
 func reviewBackup(ctx context.Context, req *engine.BackupRequest, what string, full bool) error {
-	req.Consistency = engine.ConsistencyPause
-	req.Images = engine.ImagesApps
+	if req.Consistency == "" {
+		req.Consistency = engine.ConsistencyPause
+	}
+	if req.Images == "" {
+		req.Images = engine.ImagesApps
+	}
 	for {
 		fmt.Println(boxed(sBox, sTitle.Render("Ready to back up")+"\n"+what+"\n\n"+sMuted.Render("Settings  ")+settingsText(req, full)))
 		next := reviewStart
@@ -459,6 +463,8 @@ func settingsText(req *engine.BackupRequest, full bool) string {
 		parts = append(parts, "all images included")
 	case engine.ImagesNone:
 		parts = append(parts, "no images (the new server pulls or builds them)")
+	case engine.ImagesNeeded:
+		parts = append(parts, "data only: apps are rebuilt from Git, images kept only when they cannot be built or pulled again")
 	default:
 		parts = append(parts, "app images included (no rebuild)")
 	}
@@ -487,6 +493,7 @@ func customSettings(ctx context.Context, req *engine.BackupRequest, full bool) e
 			Options(
 				huh.NewOption("Include application images (recommended: no rebuild on the new server)", engine.ImagesApps),
 				huh.NewOption("Include all images (also for services/databases; works offline)", engine.ImagesAll),
+				huh.NewOption("Only what cannot be built or pulled again (data backup: small and still complete)", engine.ImagesNeeded),
 				huh.NewOption("No images (smaller; the new server pulls/builds them)", engine.ImagesNone),
 			).Value(&req.Images),
 	}
@@ -519,6 +526,9 @@ func runBackup(ctx context.Context, in *coolify.Instance, req engine.BackupReque
 	b.WriteString(fmt.Sprintf("%s  %s  %s\n", sMuted.Render("Size "), sBold.Render(engine.HumanBytes(res.Size)),
 		sMuted.Render(fmt.Sprintf("(%s of data, %d resource(s), %s)", engine.HumanBytes(res.RawBytes), len(res.Manifest.Resources), engine.HumanDuration(res.Duration)))))
 	b.WriteString(fmt.Sprintf("%s  %s\n", sMuted.Render("Key  "), res.Key))
+	if l := engine.ImagesLine(res.Manifest); l != "" {
+		b.WriteString(sMuted.Render(l) + "\n")
+	}
 	b.WriteString(sMuted.Render("Kept on this server until you delete it (menu → " + filesMenuName + ")"))
 	fmt.Println(boxed(sBox, b.String()))
 	return offerShare(ctx, in, res.Path, res.Key)
