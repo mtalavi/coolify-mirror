@@ -406,7 +406,8 @@ else
     on "$SRC" "docker exec $PG psql -U e2e -d e2e -c \"insert into live_t values('after-the-end')\"" >/dev/null
     on "$SRC" 'coolify-mirror live status' || true
     n=$(on "$DST" "coolify-mirror snapshots store:live --recovery-key $KEY" | grep -cE '^  [0-9a-f]{8}  ' || true)
-    [ "$n" -ge 3 ] && echo "ok  $n live snapshots at the destination, newest $LSNAP" || { echo "BAD: $n live snapshot(s)"; exit 1; }
+    # The first run, and at least one with the change: a run that finds nothing new makes none.
+    [ "$n" -ge 2 ] && echo "ok  $n live snapshots at the destination, newest $LSNAP" || { echo "BAD: $n live snapshot(s)"; exit 1; }
     CODE="store:live"
   fi
 fi
