@@ -254,7 +254,7 @@ sudo coolify-mirror restore gdrive-crypt:coolify-live --recovery-key AGE-SECRET-
 
 It brings back the newest state at the destination — as if the server had been restarted a moment ago. `--snapshot ID` picks an older one.
 
-**Measured** with an SFTP destination: a row written to PostgreSQL was at the destination 6–8 seconds later; an idle run takes about 2 seconds and uploads nothing.
+**Measured** with an SFTP destination: a row written to PostgreSQL was at the destination 6–8 seconds later; an idle run takes about 2 seconds and uploads nothing. On a production server with 70 containers and 57 GB of images, the data backup of the whole server was 3.1 GB (10 images kept, 45 left out); the second incremental run uploaded 5.8 MB, and a live run to an encrypted Google Drive remote took about 30 seconds.
 
 > [!IMPORTANT]
 > Live backup is not synchronous replication: what was written in the last interval before the server died (seconds on fast storage, up to 2 minutes on cloud drives) can be missing. MySQL and MariaDB have no change-log option yet — they are dumped when they change. The first run uploads everything.
