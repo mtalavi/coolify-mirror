@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/huh"
 
@@ -30,6 +31,7 @@ func automaticBackups(ctx context.Context, in *coolify.Instance) error {
 
 		const (
 			aKey, aAdd, aRun, aRemove, aNotify, aTest, aBack = "key", "add", "run", "remove", "notify", "test", "back"
+			aLiveStop                                        = "live-stop"
 		)
 		var opts []huh.Option[string]
 		if len(cfg.RecoveryKeys) == 0 {
@@ -38,6 +40,10 @@ func automaticBackups(ctx context.Context, in *coolify.Instance) error {
 		opts = append(opts, huh.NewOption("Add a scheduled backup", aAdd))
 		if len(schedules) > 0 {
 			opts = append(opts, huh.NewOption("Run a scheduled backup now", aRun), huh.NewOption("Remove a scheduled backup", aRemove))
+		}
+		lives := engine.ListLive()
+		if len(lives) > 0 {
+			opts = append(opts, huh.NewOption("Stop a live backup", aLiveStop))
 		}
 		opts = append(opts, huh.NewOption("Notifications (email, Telegram)", aNotify))
 		if len(cfg.Notify.Channels()) > 0 {
@@ -76,6 +82,18 @@ func automaticBackups(ctx context.Context, in *coolify.Instance) error {
 				fmt.Println(sOK.Render("  ✓ ") + "Removed (the backups already made stay where they are).")
 				return nil
 			})
+		case aLiveStop:
+			name := lives[0].Name
+			var lo []huh.Option[string]
+			for _, c := range lives {
+				lo = append(lo, huh.NewOption(c.Name+"  → "+c.Dest, c.Name))
+			}
+			if err = huh.NewForm(huh.NewGroup(huh.NewSelect[string]().Title("Stop which live backup?").Options(lo...).Value(&name))).
+				WithTheme(theme()).WithKeyMap(keys()).RunWithContext(ctx); err == nil {
+				if err = engine.RemoveLive(ctx, name); err == nil {
+					fmt.Println(sOK.Render("  ✓ ") + "Stopped and removed here (its repository at the destination stays).")
+				}
+			}
 		case aNotify:
 			err = setNotifications(ctx)
 		case aTest:
@@ -129,6 +147,24 @@ func printAutoStatus(ctx context.Context, cfg *engine.Config, schedules []engine
 		}
 		if !s.NextRun.IsZero() {
 			l += "\n    " + sMuted.Render("next: "+s.NextRun.Local().Format("2006-01-02 15:04"))
+		}
+		lines = append(lines, l)
+	}
+	for _, c := range engine.ListLive() {
+		st := engine.ReadLiveStatus(ctx, c.Name)
+		every, class := engine.LiveInterval(ctx, &c)
+		l := sBold.Render(c.Name) + "  live, every " + every.String() + " (" + class + " destination)  " + sMuted.Render("→ "+c.Dest)
+		switch {
+		case !st.Running:
+			l += "\n    " + sErr.Render("the service is not running")
+		case st.Error != "":
+			l += "\n    " + sErr.Render(fmt.Sprintf("FAILING (%d in a row) ", st.Fails)) + sMuted.Render(truncate(st.Error, 90))
+		case !st.LastOK.IsZero():
+			l += "\n    " + sOK.Render("last: OK ") + engine.HumanDuration(time.Since(st.LastOK)) + " ago" +
+				sMuted.Render(" · "+engine.HumanBytes(st.Uploaded)+" uploaded · "+fmt.Sprint(st.Runs)+" run(s)")
+		}
+		if len(st.Physical) > 0 {
+			l += "\n    " + sMuted.Render("change log followed: "+strings.Join(st.Physical, ", "))
 		}
 		lines = append(lines, l)
 	}
@@ -199,8 +235,40 @@ func printSent(sent []string, errs []error) {
 	}
 }
 
-// addSchedule asks what, where, when and how many to keep, then writes the timer.
+// addSchedule asks what to back up, then where, when and how many to keep.
 func addSchedule(ctx context.Context, in *coolify.Instance) error {
+	const full, data, all = "full", "data", "all"
+	what := full
+	if err := huh.NewForm(huh.NewGroup(
+		huh.NewSelect[string]().Title("What to back up").Options(
+			huh.NewOption("The whole server (everything comes back on a new server, apps start from their images)", full),
+			huh.NewOption("The whole server, data only (small: volumes, databases, settings - apps are rebuilt from Git)", data),
+			huh.NewOption("Every app (merges into an existing Coolify)", all),
+		).Value(&what),
+	)).WithTheme(theme()).WithKeyMap(keys()).RunWithContext(ctx); err != nil {
+		return err
+	}
+	switch what {
+	case data:
+		return scheduleWizard(ctx, in, []string{"--full", "--data"}, "data", "coolify-data")
+	case all:
+		return scheduleWizard(ctx, in, []string{"--all"}, "apps", "coolify-backups")
+	}
+	return scheduleWizard(ctx, in, []string{"--full"}, "nightly", "coolify-backups")
+}
+
+// Calendar choices of the schedule wizard.
+const (
+	everyDay   = "day"
+	every12h   = "12h"
+	every6h    = "6h"
+	everyHour  = "hour"
+	everyOther = "other"
+)
+
+// scheduleWizard asks where, when and how many to keep for a backup of
+// `what` (the backup command's arguments), then writes the timer.
+func scheduleWizard(ctx context.Context, in *coolify.Instance, what []string, name, folder string) error {
 	cfg, err := engine.LoadConfig()
 	if err != nil {
 		return err
@@ -211,47 +279,81 @@ func addSchedule(ctx context.Context, in *coolify.Instance) error {
 			return err
 		}
 	}
-	what := "--full"
 	dest := ""
 	var destOpts []huh.Option[string]
+	if !engine.RcloneInstalled() {
+		// rclone reaches Google Drive, S3, SFTP…: installed here, checksum verified.
+		if ok, err := withSpinner(ctx, "Installing rclone (free software, checksum verified)", engine.EnsureRclone); err != nil {
+			fmt.Println(sMuted.Render("  " + err.Error()))
+		} else if ok {
+			fmt.Println(sOK.Render("  ✓ ") + "rclone installed")
+		}
+	}
 	remotes, _ := engine.RcloneRemotes(ctx)
 	for _, r := range remotes {
 		destOpts = append(destOpts, huh.NewOption("rclone "+r+"  (a folder in it)", r))
 	}
 	destOpts = append(destOpts, huh.NewOption("A folder on this server (another disk or a mount)", "/"))
 	if len(remotes) == 0 {
-		fmt.Println(sMuted.Render("  rclone has no destination yet: for Google Drive, S3, SFTP… run `rclone config` (install: curl https://rclone.org/install.sh | sudo bash), then come back."))
+		fmt.Println(sMuted.Render("  rclone has no destination yet: for Google Drive, S3, SFTP… run `rclone config` in another window, then come back."))
 	}
 	dest = destOpts[0].Value
+	often := everyDay
 	if err := huh.NewForm(huh.NewGroup(
-		huh.NewSelect[string]().Title("What to back up").Options(
-			huh.NewOption("The whole server (recommended: everything comes back on a new server)", "--full"),
-			huh.NewOption("Every app (merges into an existing Coolify)", "--all"),
-		).Value(&what),
 		huh.NewSelect[string]().Title("Where the backups go").Options(destOpts...).Value(&dest),
+		huh.NewSelect[string]().Title("How often").Options(
+			huh.NewOption("Every day", everyDay),
+			huh.NewOption("Every 12 hours", every12h),
+			huh.NewOption("Every 6 hours", every6h),
+			huh.NewOption("Every hour", everyHour),
+			huh.NewOption("Another time (a systemd calendar, like Mon *-*-* 04:00)", everyOther),
+		).Value(&often),
 	)).WithTheme(theme()).WithKeyMap(keys()).RunWithContext(ctx); err != nil {
 		return err
 	}
-	folder := "coolify-backups"
 	if dest == "/" {
-		folder = "/mnt/backups/coolify"
+		folder = "/mnt/backups/" + folder
 	}
-	at, keepRemote, keepLocal, name := "03:30", "7", "0", "nightly"
-	if err := huh.NewForm(huh.NewGroup(
+	at, keepRemote, keepWeekly, keepMonthly, keepLocal := "03:30", "7", "4", "6", "0"
+	fields := []huh.Field{
 		huh.NewInput().Title(map[bool]string{true: "Folder on this server", false: "Folder in " + dest}[dest == "/"]).Value(&folder),
-		huh.NewInput().Title("Every day at (server time)").Description("03:30, or a systemd time like Mon *-*-* 04:00").Value(&at).
-			Validate(func(s string) error { _, err := engine.OnCalendar(s); return err }),
-		huh.NewInput().Title("Backups to keep there").Description("Older ones are deleted there after each new one (0 = keep all)").Value(&keepRemote).Validate(isCount),
+	}
+	switch often {
+	case everyDay:
+		fields = append(fields, huh.NewInput().Title("Every day at (server time)").Value(&at).
+			Validate(func(s string) error { _, err := engine.OnCalendar(s); return err }))
+	case everyOther:
+		at = "Mon *-*-* 04:00"
+		fields = append(fields, huh.NewInput().Title("When (server time)").Description("A systemd calendar expression").Value(&at).
+			Validate(func(s string) error { _, err := engine.OnCalendar(s); return err }))
+	case every12h:
+		at = "*-*-* 03,15:30:00"
+	case every6h:
+		at = "*-*-* 00/6:30:00"
+	case everyHour:
+		at = "*-*-* *:30:00"
+	}
+	fields = append(fields,
+		huh.NewInput().Title("Newest backups to keep there").Description("0 = no limit by count").Value(&keepRemote).Validate(isCount),
+		huh.NewInput().Title("Plus one per week, for how many weeks").Description("0 = none").Value(&keepWeekly).Validate(isCount),
+		huh.NewInput().Title("Plus one per month, for how many months").Description("0 = none. Everything else older is deleted there after each new backup").Value(&keepMonthly).Validate(isCount),
 		huh.NewInput().Title("Backups to keep on this server").Description("0 = none: each one is deleted here once its upload is checked").Value(&keepLocal).Validate(isCount),
 		huh.NewInput().Title("Name of this schedule").Value(&name),
-	)).WithTheme(theme()).WithKeyMap(keys()).RunWithContext(ctx); err != nil {
+	)
+	if err := huh.NewForm(huh.NewGroup(fields...)).WithTheme(theme()).WithKeyMap(keys()).RunWithContext(ctx); err != nil {
 		return err
 	}
 	target := strings.TrimSpace(folder)
 	if dest != "/" {
 		target = dest + strings.TrimLeft(target, "/")
 	}
-	args := []string{what, "--to", target, "--keep-remote", strings.TrimSpace(keepRemote), "--keep-local", strings.TrimSpace(keepLocal)}
+	args := append(append([]string{}, what...), "--to", target, "--keep-remote", strings.TrimSpace(keepRemote), "--keep-local", strings.TrimSpace(keepLocal))
+	if n := strings.TrimSpace(keepWeekly); n != "0" && n != "" {
+		args = append(args, "--keep-weekly", n)
+	}
+	if n := strings.TrimSpace(keepMonthly); n != "0" && n != "" {
+		args = append(args, "--keep-monthly", n)
+	}
 	cal, err := withSpinner(ctx, "Checking the destination and writing the timer", func(ctx context.Context) (string, error) {
 		if engine.IsRemote(target) {
 			if _, err := engine.ListBackupsAt(ctx, target); err != nil && !strings.Contains(err.Error(), "directory not found") {

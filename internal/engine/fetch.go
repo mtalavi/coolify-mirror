@@ -45,7 +45,18 @@ func Fetch(ctx context.Context, source, key string, pr *Progress) (f *Fetched, e
 	// A backup kept off this server (a folder, an rclone remote, an https://
 	// address): bring it here first; a folder gives its newest backup.
 	offsite := false
-	if IsOffsiteSource(source) {
+	source, snapshot := SplitSnapshot(source)
+	if at, rerr := repoFor(ctx, strings.TrimSpace(source), snapshot); rerr != nil {
+		return nil, rerr
+	} else if at != nil {
+		// An incremental repository: its snapshot becomes a backup file here.
+		local, k, err := fetchRepo(ctx, *at, key, snapshot, pr)
+		if err != nil {
+			return nil, err
+		}
+		source, key, offsite = local, k, true
+	}
+	if !offsite && IsOffsiteSource(source) {
 		st := pr.Add("Download backup", 0)
 		st.Begin(source)
 		local, err := FetchOffsite(ctx, source, func(done, total int64) {

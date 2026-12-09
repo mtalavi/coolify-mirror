@@ -403,6 +403,7 @@ func (s *SelectiveRestore) Apply(ctx context.Context, pr *Progress) (rep *Restor
 	}
 
 	notes := append(append([]string{}, plan.Notes...), builderNotes...)
+	notes = append(notes, leftNotes(man)...)
 	for _, w := range plan.Warnings {
 		pr.Warn("%s", w)
 	}

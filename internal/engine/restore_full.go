@@ -451,6 +451,7 @@ func ApplyFull(ctx context.Context, in *coolify.Instance, f *Fetched, pr *Progre
 	if av := undo.asideVolumes(); len(av) > 0 {
 		notes = append(notes, "previous data of volumes that already existed is kept in: "+strings.Join(av, ", ")+" (delete them from the menu, 'Saved files & disk space', once everything works)")
 	}
+	notes = append(notes, leftNotes(man)...)
 	return &RestoreReport{Resources: fullResources(ctx, in, man), Notes: notes, Problems: problems, AsideDir: safety, Duration: time.Since(start)}, nil
 }
 

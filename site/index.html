@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Coolify Mirror: migrate Coolify apps to a new server</title>
-<meta name="description" content="Coolify migration tool: back up one app, a project or a whole Coolify server and restore it on a new server with one command. Databases, volumes, env vars, domains and images arrive running and verified. Automatic off-site backups to Google Drive, S3 or SFTP. Free, open source.">
+<title>Coolify Mirror: backup, live backup and migration for Coolify</title>
+<meta name="description" content="Backup, live backup and migration for Coolify: back up one app, a project or a whole Coolify server and restore it on a new server with one command. Databases, volumes, env vars, domains and images arrive running and verified. Off-site, incremental (every 15 minutes) and live backups to Google Drive, S3 or SFTP. Free, open source.">
 <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
 <meta name="author" content="mtalavi">
 <meta name="google-site-verification" content="kRphF6oYFOTv1FtH5qiZWhbEOJZ8w8_vcy_gHArjTc4">
@@ -13,16 +13,16 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Coolify Mirror">
 <meta property="og:locale" content="en_US">
-<meta property="og:title" content="Coolify Mirror: migrate Coolify apps to a new server">
-<meta property="og:description" content="Back up on the old server, paste one command on the new one. Apps, databases, volumes and domains arrive running and verified.">
+<meta property="og:title" content="Coolify Mirror: backup, live backup and migration for Coolify">
+<meta property="og:description" content="Back up on the old server, paste one command on the new one: apps, databases, volumes and domains arrive running and verified. Or keep the data off-site, every 15 minutes or live within seconds.">
 <meta property="og:url" content="https://coolify-mirror.pages.dev/">
 <meta property="og:image" content="https://coolify-mirror.pages.dev/assets/img/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Coolify Mirror restoring a shop on a new server: every service running and verified, the site answering">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Coolify Mirror: migrate Coolify apps to a new server">
-<meta name="twitter:description" content="Back up on the old server, paste one command on the new one. Apps, databases, volumes and domains arrive running and verified.">
+<meta name="twitter:title" content="Coolify Mirror: backup, live backup and migration for Coolify">
+<meta name="twitter:description" content="Back up on the old server, paste one command on the new one: apps, databases, volumes and domains arrive running and verified. Or keep the data off-site, every 15 minutes or live within seconds.">
 <meta name="twitter:image" content="https://coolify-mirror.pages.dev/assets/img/og.png">
 <meta name="twitter:image:alt" content="Coolify Mirror restoring a shop on a new server: every service running and verified">
 <meta name="theme-color" content="#0b0e14" media="(prefers-color-scheme: dark)">
@@ -43,7 +43,7 @@
    "@id": "https://coolify-mirror.pages.dev/#website",
    "url": "https://coolify-mirror.pages.dev/",
    "name": "Coolify Mirror",
-   "description": "Coolify migration tool: back up one app, a project or a whole Coolify server and restore it on a new server with one command. Databases, volumes, env vars, domains and images arrive running and verified. Automatic off-site backups to Google Drive, S3 or SFTP. Free, open source.",
+   "description": "Backup, live backup and migration for Coolify: back up one app, a project or a whole Coolify server and restore it on a new server with one command. Databases, volumes, env vars, domains and images arrive running and verified. Off-site, incremental (every 15 minutes) and live backups to Google Drive, S3 or SFTP. Free, open source.",
    "inLanguage": "en"
   },
   {
@@ -54,7 +54,7 @@
     "coolify-mirror",
     "Coolify migration tool"
    ],
-   "description": "Coolify migration tool: back up one app, a project or a whole Coolify server and restore it on a new server with one command. Databases, volumes, env vars, domains and images arrive running and verified. Automatic off-site backups to Google Drive, S3 or SFTP. Free, open source.",
+   "description": "Backup, live backup and migration for Coolify: back up one app, a project or a whole Coolify server and restore it on a new server with one command. Databases, volumes, env vars, domains and images arrive running and verified. Off-site, incremental (every 15 minutes) and live backups to Google Drive, S3 or SFTP. Free, open source.",
    "url": "https://coolify-mirror.pages.dev/",
    "inLanguage": "en",
    "applicationCategory": "DeveloperApplication",
@@ -65,6 +65,9 @@
    "featureList": [
     "Back up one app, several projects or a whole Coolify server",
     "Automatic off-site backups to Google Drive, S3, SFTP or a folder (rclone), restored on a new server with one recovery key",
+    "Data backup: records, secrets, volumes and databases only; apps rebuilt from Git, images kept only when they cannot be built or pulled again",
+    "Incremental backup every 15 minutes: only what changed, deduplicated and encrypted (restic); every snapshot restores on its own",
+    "Live backup: what changed in volumes and databases uploaded every 15 seconds to 2 minutes, no container paused; PostgreSQL followed by its write-ahead log",
     "Restore with one pasted command (share code), copied with one key",
     "Encrypted backup (age) over HTTPS with a pinned certificate on port 443",
     "Native PostgreSQL, MySQL and MariaDB dumps; Redis, SQLite, volumes and host files",
@@ -73,7 +76,7 @@
     "Coolify v4.3, v4.4, v4.5, v4.6 and v4.7, tested daily against new Coolify releases"
    ],
    "datePublished": "2026-10-01",
-   "dateModified": "2026-11-17",
+   "dateModified": "2026-12-09",
    "license": "https://opensource.org/licenses/MIT",
    "isAccessibleForFree": true,
    "offers": {
@@ -188,6 +191,30 @@
     },
     {
      "@type": "Question",
+     "name": "Do I still need image backups?",
+     "acceptedAnswer": {
+      "@type": "Answer",
+      "text": "Usually not. A data backup (--data) stores Coolify's records and secrets, the volumes, the databases and the files of each resource; after a restore Coolify builds each app from Git at the same commit and pulls registry images again. An image is kept only when it can be neither built nor pulled (for example a a custom build command that is a script rather than a plain compose build, or Docker Hub unreachable at backup time), and the backup says what it kept. The default backup with images is still there for a new server that cannot reach Git or the registries."
+     }
+    },
+    {
+     "@type": "Question",
+     "name": "How fresh is the live backup?",
+     "acceptedAnswer": {
+      "@type": "Answer",
+      "text": "Every 15 seconds on storage that takes small writes well (a disk or folder, SFTP, S3, B2, WebDAV and the like), every 2 minutes on Google Drive, Dropbox, OneDrive and other consumer drives. With --wal all, PostgreSQL changes are received as they are written; in the lab a new row was at an SFTP destination 6–8 seconds later. It is not synchronous replication: what was written in the last interval before the server died can be missing."
+     }
+    },
+    {
+     "@type": "Question",
+     "name": "What do I need to restore after losing the server?",
+     "acceptedAnswer": {
+      "@type": "Answer",
+      "text": "The recovery key and access to the destination (the same rclone remote, or the folder). On a new server install the same Coolify version, then run curl -fsSL https://raw.githubusercontent.com/mtalavi/coolify-mirror/main/install.sh | sudo sh -s restore DEST --recovery-key AGE-SECRET-KEY-1…. From an incremental or live repository it takes the newest snapshot; --snapshot ID picks an older one (sudo coolify-mirror snapshots DEST --recovery-key … lists them). Apps from a data backup are built from Git by Coolify, so the new server must reach their repositories and registries."
+     }
+    },
+    {
+     "@type": "Question",
      "name": "The panel does not open after a whole-server restore (“not registered”)",
      "acceptedAnswer": {
       "@type": "Answer",
@@ -280,6 +307,7 @@
     <nav class="nav-links" aria-label="Sections">
       <a href="#tutorial">Tutorial</a>
       <a href="#offsite">Off-site backups</a>
+      <a href="#data-backup">Live backup</a>
       <a href="#what-moves">What moves</a>
       <a href="#case-studies">Case studies</a>
       <a href="#stack">Under the hood</a>
@@ -298,9 +326,9 @@
 <section class="hero">
   <div class="wrap">
     <div class="hero-head">
-      <h1 class="reveal">Move Coolify apps between servers.</h1>
+      <h1 class="reveal">Backup, live backup and migration for Coolify.</h1>
       <div>
-        <p class="lead reveal" style="--d:.08s">Back up one app or a whole server. Paste one command on the new one. It arrives running, and verified.</p>
+        <p class="lead reveal" style="--d:.08s">Back up one app or a whole server. Paste one command on the new one. It arrives running, and verified. Or keep the data off-site: every 15 minutes, or live within seconds.</p>
         <div class="hero-cta reveal" style="--d:.16s">
           <a class="btn btn-primary" href="#tutorial">Start the move<i class="ph ph-arrow-right" aria-hidden="true"></i></a>
           <a class="btn btn-ghost" href="https://github.com/mtalavi/coolify-mirror"><i class="ph ph-github-logo" aria-hidden="true"></i>View on GitHub</a>
@@ -411,6 +439,62 @@
         <span><i class="ph ph-check-circle" aria-hidden="true"></i>Deleted here only after the copy is checked</span>
         <span><i class="ph ph-check-circle" aria-hidden="true"></i>Email / Telegram when a run fails</span>
         <span><i class="ph ph-check-circle" aria-hidden="true"></i>Also one command for your own scripts</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="data-backup" aria-labelledby="data-h">
+  <div class="wrap band-grid">
+    <div>
+      <h2 id="data-h">Data backup, every 15 minutes or live.</h2>
+      <p><b>Data backup</b> stores only what cannot be downloaded again: Coolify&rsquo;s records and secrets, the volumes, the databases and each resource&rsquo;s files on the server. After a restore Coolify builds each app from Git at the same commit; registry images are pulled again. An image is kept only when it can be neither built nor pulled. On two production servers the images were 11.3&nbsp;GB next to 1.8&nbsp;GB of volumes, and 57.6&nbsp;GB plus 29.75&nbsp;GB of build cache next to 8.2&nbsp;GB of volumes.</p>
+      <p><b>Incremental backup</b> keeps a repository at the destination (restic: encrypted, deduplicated) and uploads only what changed, so it can run every 15 minutes. Every snapshot restores on its own, with your recovery key.</p>
+      <p><b>Live backup</b> is a small service that uploads what changed in the volumes and databases every 15 seconds (a disk, SFTP, S3 and the like) or every 2 minutes (Google Drive, Dropbox, OneDrive). No container is paused. PostgreSQL can be followed by its write-ahead log (<code>--wal all</code>): in the lab a new row was at an SFTP destination 6&ndash;8 seconds later.</p>
+      <p>Live backup is not synchronous replication: what was written in the last interval before the server died can be missing. MySQL and MariaDB are dumped when they change; they have no change-log option yet.</p>
+    </div>
+    <div class="cmds">
+      <div>
+        <div class="cmd-label"><i class="ph ph-database" aria-hidden="true"></i>Every night: a data backup of the whole server (images only when they cannot come back)</div>
+        <div class="cmd">
+          <code><span class="p">$ </span>sudo coolify-mirror schedule add --at 03:30 --full --data --to gdrive:coolify --keep-remote 7</code>
+          <button class="copy" type="button" aria-label="Copy" data-label="Copy" data-copied="Copied" data-copy="sudo coolify-mirror schedule add --at 03:30 --full --data --to gdrive:coolify --keep-remote 7"><i class="ph ph-copy" aria-hidden="true"></i></button>
+        </div>
+      </div>
+      <div>
+        <div class="cmd-label"><i class="ph ph-arrows-clockwise" aria-hidden="true"></i>Incremental: only what changed, every 15 minutes</div>
+        <div class="cmd">
+          <code><span class="p">$ </span>sudo coolify-mirror schedule add --every 15min --full --data --incremental --to gdrive:coolify</code>
+          <button class="copy" type="button" aria-label="Copy" data-label="Copy" data-copied="Copied" data-copy="sudo coolify-mirror schedule add --every 15min --full --data --incremental --to gdrive:coolify"><i class="ph ph-copy" aria-hidden="true"></i></button>
+        </div>
+      </div>
+      <div>
+        <div class="cmd-label"><i class="ph ph-lightning" aria-hidden="true"></i>Live: within seconds of every change, no pause</div>
+        <div class="cmd">
+          <code><span class="p">$ </span>sudo coolify-mirror live add --full --to gdrive-crypt:coolify-live</code>
+          <button class="copy" type="button" aria-label="Copy" data-label="Copy" data-copied="Copied" data-copy="sudo coolify-mirror live add --full --to gdrive-crypt:coolify-live"><i class="ph ph-copy" aria-hidden="true"></i></button>
+        </div>
+      </div>
+      <div>
+        <div class="cmd-label"><i class="ph ph-traffic-signal" aria-hidden="true"></i>Is it working? Last check, last change uploaded, failures</div>
+        <div class="cmd">
+          <code><span class="p">$ </span>sudo coolify-mirror live status</code>
+          <button class="copy" type="button" aria-label="Copy" data-label="Copy" data-copied="Copied" data-copy="sudo coolify-mirror live status"><i class="ph ph-copy" aria-hidden="true"></i></button>
+        </div>
+      </div>
+      <div>
+        <div class="cmd-label"><i class="ph ph-download-simple" aria-hidden="true"></i>On a new server: the newest state (an older one: --snapshot ID)</div>
+        <div class="cmd">
+          <code><span class="p">$ </span>sudo coolify-mirror restore gdrive-crypt:coolify-live --recovery-key AGE-SECRET-KEY-1…</code>
+          <span class="tag">example</span>
+        </div>
+      </div>
+      <div class="facts">
+        <span><i class="ph ph-check-circle" aria-hidden="true"></i>The recovery key opens it on any server</span>
+        <span><i class="ph ph-check-circle" aria-hidden="true"></i>Live backup never pauses a container</span>
+        <span><i class="ph ph-check-circle" aria-hidden="true"></i>Email / Telegram after 5 failed runs in a row</span>
+        <span><i class="ph ph-check-circle" aria-hidden="true"></i>restic and rclone installed when needed, SHA-256 checked</span>
+        <span><i class="ph ph-check-circle" aria-hidden="true"></i>In the menu: Data backup &middot; live backup</span>
       </div>
     </div>
   </div>
@@ -708,6 +792,7 @@
           <li><b>Go 1.26</b>, one static binary for Linux amd64 and arm64</li>
           <li><b>Bubble Tea, huh and Lip Gloss</b> for the terminal interface</li>
           <li><b>age</b> encryption (scrypt passphrase) and <b>zstd</b> compression</li>
+          <li><b>restic</b> and <b>rclone</b> for incremental and live backups, installed when needed (pinned, SHA-256 checked)</li>
         </ul>
       </div>
       <div>
@@ -737,6 +822,7 @@
       <p>Every release is on <a href="https://github.com/mtalavi/coolify-mirror/releases">GitHub Releases</a> with its binaries and checksums.</p>
     </div>
     <div class="timeline">
+      <div class="rel"><div><span class="v">1.11.0</span><span class="d">2026-12-09</span></div><div><h3>Data backup, incremental backup and live backup</h3><p>Three new ways to back up, next to moving apps. A data backup (<code>--data</code>) stores only what cannot be downloaded again &mdash; Coolify&rsquo;s records and secrets, the volumes and the databases &mdash; and leaves out every image that Coolify can build from Git or pull from a registry. An incremental backup (<code>--incremental</code>) keeps an encrypted, deduplicated repository at the destination and uploads only what changed, so it can run every 15 minutes. A live backup (<code>live add</code>) is a small service that uploads what changed again and again without ever pausing a container: every 15 seconds to SFTP, S3 and the like, every 2 minutes to Google Drive, Dropbox and OneDrive; as an option PostgreSQL is followed by its write-ahead log. Restore is the usual one, on any new server, with the recovery key. rclone and restic are installed automatically, pinned and checksum-verified. Tested end to end in the lab and on two production servers.</p></div></div>
       <div class="rel"><div><span class="v">1.10.7</span><span class="d">2026-11-30</span></div><div><h3>Ready for Coolify 4.8</h3><p>Ready for Coolify 4.8 (checked against 4.8.0-rc.1), with no change for 4.7 and older. InfluxDB 2 databases are part of a selective backup: their data and config volumes are copied while the container is frozen, so the same users and admin token come back and the password and token are re-encrypted for the new server. The template history of a service (Coolify's revert) moves with its service. An existing (external) Docker volume keeps its name, and a copy on the same server shares it instead of overwriting the original's data. Applications with several replicas are found and checked after the start. A coolify.json key already used in the target environment is cleared with a note. The real restore lab seeds all of this on 4.8.0-rc.1 (500 InfluxDB points read back with the restored token) and still passes on 4.7.10.</p></div></div>
       <div class="rel"><div><span class="v">1.10.6</span><span class="d">2026-11-23</span></div><div><h3>Subdomain routes move with the domain</h3><p>Routes for every subdomain move with the domain. A raw compose file that routes its customers' subdomains with a pattern, such as the Traefik rule HostRegexp(<code>^[a-z0-9-]+[.]shop[.]com$</code>), kept pointing at the old domain after <code>--set-domain shop.com=new.shop.com</code>, so every customer address stopped answering on the new server. The pattern now moves too (dots written as <code>[.]</code>, <code>\.</code> or <code>\\.</code>), as do <code>*.shop.com</code> wildcards; other subdomains and names that already moved stay as they are. When such a route moves, the restore ends with a red warning: the new <code>*.new.shop.com</code> needs a DNS record pointing to this server and a certificate that covers it (Cloudflare's free certificate covers only one level below the zone), with the exact steps. The real restore lab now routes a subdomain this way and checks it after the move.</p></div></div>
       <div class="rel"><div><span class="v">1.10.5</span><span class="d">2026-11-23</span></div><div><h3>Raw compose applications start from their images</h3><p>Docker Compose applications with a raw compose deployment (the file used as it is, often with images named after the commit and settings in env files on the server) now start from the restored images like the others. Before, they were handed to Coolify, which ran their build on the new server; a build that needs the old server or a registry the new server cannot reach failed the restore. <code>--set-domain</code> now also moves the domains written in a raw compose file (Traefik and Caddy labels), in the application's variables and in its env files on the server. A failed deployment shows the error from Coolify's deployment log instead of only pointing at it. The real restore lab now includes such an application, whose build is made to fail on the target.</p></div></div>
@@ -778,6 +864,9 @@
       <details><summary>Can I move just one app or one project?<i class="ph ph-plus" aria-hidden="true"></i></summary><p>Yes. Pick one project, several, or a single app; the databases and services they use come along. They are merged into the new Coolify next to what is already there. A whole-server backup is the other option, for an empty new Coolify.</p></details>
       <details><summary>Can it back up automatically to Google Drive or S3?<i class="ph ph-plus" aria-hidden="true"></i></summary><p>Yes. <code>sudo coolify-mirror schedule add --at 03:30 --full --to gdrive:coolify-backups --keep-remote 7</code> backs up every night, uploads through rclone (Google Drive, S3, SFTP, Dropbox and 70+ more) or to a folder, checks the copy and then deletes it from the server. A failed run is reported by email or Telegram.</p></details>
       <details><summary>The server is gone. How do I get everything back?<i class="ph ph-plus" aria-hidden="true"></i></summary><p>On a new server install the Coolify version written in the backup&rsquo;s name, set up the same rclone destination, and run <code>curl -fsSL https://raw.githubusercontent.com/mtalavi/coolify-mirror/main/install.sh | sudo sh -s restore gdrive:coolify-backups --recovery-key AGE-SECRET-KEY-1…</code>. It restores the newest backup, starts everything and checks every domain.</p></details>
+      <details><summary>Do I still need image backups?<i class="ph ph-plus" aria-hidden="true"></i></summary><p>Usually not. A data backup (<code>--data</code>) stores Coolify&rsquo;s records and secrets, the volumes, the databases and the files of each resource; after a restore Coolify builds each app from Git at the same commit and pulls registry images again. An image is kept only when it can be neither built nor pulled (for example a a custom build command that is a script rather than a plain compose build, or Docker Hub unreachable at backup time), and the backup says what it kept. The default backup with images is still there for a new server that cannot reach Git or the registries.</p></details>
+      <details><summary>How fresh is the live backup?<i class="ph ph-plus" aria-hidden="true"></i></summary><p>Every 15 seconds on storage that takes small writes well (a disk or folder, SFTP, S3, B2, WebDAV and the like), every 2 minutes on Google Drive, Dropbox, OneDrive and other consumer drives. With <code>--wal all</code>, PostgreSQL changes are received as they are written; in the lab a new row was at an SFTP destination 6&ndash;8 seconds later. It is not synchronous replication: what was written in the last interval before the server died can be missing.</p></details>
+      <details><summary>What do I need to restore after losing the server?<i class="ph ph-plus" aria-hidden="true"></i></summary><p>The recovery key and access to the destination (the same rclone remote, or the folder). On a new server install the same Coolify version, then run <code>curl -fsSL https://raw.githubusercontent.com/mtalavi/coolify-mirror/main/install.sh | sudo sh -s restore DEST --recovery-key AGE-SECRET-KEY-1…</code>. From an incremental or live repository it takes the newest snapshot; <code>--snapshot ID</code> picks an older one (<code>sudo coolify-mirror snapshots DEST --recovery-key …</code> lists them). Apps from a data backup are built from Git by Coolify, so the new server must reach their repositories and registries.</p></details>
       <details><summary>The panel does not open after a whole-server restore (&ldquo;not registered&rdquo;)<i class="ph ph-plus" aria-hidden="true"></i></summary><p>Versions before 1.9.7 restored the old server&rsquo;s panel address too, so the proxy only knew the old domain. Since 1.9.7 the panel keeps this server&rsquo;s own address and IPs and the restore checks it answers. A server restored earlier: run <code>sudo coolify-mirror repair-panel</code> (add the panel address, or <code>-</code> for none).</p></details>
       <details><summary>Which Coolify versions work?<i class="ph ph-plus" aria-hidden="true"></i></summary><p>Coolify v4.3, v4.4, v4.5, v4.6 and v4.7 (tested with 4.3.23, 4.3.24, 4.4.2, 4.4.6, 4.4.7, 4.5.0, 4.5.1, 4.5.3, 4.6.0, 4.7.0, 4.7.3, 4.7.5, 4.7.6, 4.7.7, 4.7.8, 4.7.9 and 4.7.10), with exactly the same version on both servers. At start the tool says whether this version is tested; every new Coolify release is tested automatically. If the versions differ, it tells you which server to upgrade.</p></details>
       <details><summary>Does the old server go down during the backup?<i class="ph ph-plus" aria-hidden="true"></i></summary><p>No. With Recommended settings, containers pause only for the seconds their volume copy takes, and databases are dumped while they run. Nothing is deleted on the old server.</p></details>

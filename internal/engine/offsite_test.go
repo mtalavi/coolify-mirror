@@ -106,7 +106,7 @@ func TestLocalDestination(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	del, err := PruneBackupsAt(context.Background(), dst, prefix, 2)
+	del, err := PruneBackupsAt(context.Background(), dst, prefix, Retention{Last: 2})
 	must(err)
 	if len(del) != 2 {
 		t.Fatalf("pruned %v", del)

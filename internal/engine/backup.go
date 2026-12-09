@@ -31,6 +31,9 @@ const (
 	ImagesApps = "apps" // images of applications (lets the target skip rebuilds)
 	ImagesAll  = "all"  // every image used by the saved resources
 	ImagesNone = "none"
+	// ImagesNeeded: a data backup - only the images the new server could
+	// neither build from Git nor pull from a registry (see imageneed.go).
+	ImagesNeeded = "needed"
 )
 
 // BackupRequest describes what to back up.
@@ -41,6 +44,27 @@ type BackupRequest struct {
 	Consistency    string
 	Images         string
 	IncludeBackups bool // full mode: also /data/coolify/backups (database backup files)
+	// Repo: save into the incremental repository of a destination instead
+	// of writing a backup file (see repo.go).
+	Repo *RepoJob
+}
+
+// RepoJob says which repository an incremental backup goes to.
+type RepoJob struct {
+	Dest string    // an rclone path or a folder
+	Job  string    // the schedule's name ("manual" for a run by hand): retention is per job
+	Keep Retention // which snapshots of this job stay
+	// Live: a run of the live backup. The stage directory stays between
+	// runs and a database that did not change is not dumped again.
+	Live bool
+	// Parent: the snapshot of the previous run of this job, when known.
+	Parent string
+	// session: the live service's memory between runs (see LiveSession).
+	session *LiveSession
+	// Physical, when set, may answer for a database with a directory that
+	// holds a restorable copy of its data volume (a base copy plus its
+	// change log); that directory is saved instead of a dump.
+	Physical func(ctx context.Context, d *DumpEntry) (string, error)
 }
 
 // BackupResult describes the finished backup file.
@@ -51,6 +75,14 @@ type BackupResult struct {
 	RawBytes int64
 	Duration time.Duration
 	Manifest *Manifest
+	// Incremental backups: the snapshot made, what it had to upload and how
+	// many older snapshots the retention removed.
+	Snapshot string
+	// Unchanged: a live run found nothing new; Snapshot is the last one.
+	Unchanged bool
+	Repo      string
+	Uploaded  int64
+	Removed   int
 }
 
 type saveItem struct {
@@ -60,21 +92,28 @@ type saveItem struct {
 	vol        VolumeEntry
 	img        ImageEntry
 	mountpoint string
-	running    []string // running containers using a volume
+	physical   string     // a directory saved in place of the volume (see RepoJob.Physical)
+	physDump   *DumpEntry // the database that directory belongs to
+	running    []string   // running containers using a volume
 	step       *Step
 }
 
 type backupper struct {
-	in       *coolify.Instance
-	req      BackupRequest
-	pr       *Progress
-	man      *Manifest
-	export   []byte
-	bundle   []byte
-	items    []*saveItem
-	pathSeen map[string]bool
-	volSeen  map[string]bool
-	imgSeen  map[string]bool
+	localRefs []string // local image references, read once
+	refsRead  bool
+	in        *coolify.Instance
+	req       BackupRequest
+	pr        *Progress
+	man       *Manifest
+	export    []byte
+	bundle    []byte
+	items     []*saveItem
+	need      *imageNeed // data backup: which images must be stored
+	pathSeen  map[string]bool
+	volSeen   map[string]bool
+	imgSeen   map[string]bool
+	leftSeen  map[string]bool
+	needDone  func()
 }
 
 // Backup creates an encrypted backup file and returns its location and key.
@@ -86,6 +125,20 @@ func Backup(ctx context.Context, in *coolify.Instance, req BackupRequest, pr *Pr
 	}
 	defer unlock()
 	start := time.Now()
+	b, err := newPlan(ctx, in, req, pr)
+	if err != nil {
+		return nil, err
+	}
+	req = b.req
+	if req.Repo != nil {
+		return b.toRepo(ctx, start)
+	}
+	return b.toFile(ctx, start)
+}
+
+// newPlan reads what there is to back up: the resources, their volumes,
+// folders, images and databases, and how large they are.
+func newPlan(ctx context.Context, in *coolify.Instance, req BackupRequest, pr *Progress) (b *backupper, err error) {
 	if req.Consistency == "" {
 		req.Consistency = ConsistencyPause
 	}
@@ -95,7 +148,7 @@ func Backup(ctx context.Context, in *coolify.Instance, req BackupRequest, pr *Pr
 	if req.OutputDir == "" {
 		req.OutputDir = BackupsDir
 	}
-	b := &backupper{in: in, req: req, pr: pr, pathSeen: map[string]bool{}, volSeen: map[string]bool{}, imgSeen: map[string]bool{}}
+	b = &backupper{in: in, req: req, pr: pr, pathSeen: map[string]bool{}, volSeen: map[string]bool{}, imgSeen: map[string]bool{}, leftSeen: map[string]bool{}}
 	v4, v6 := in.PublicIPs(ctx)
 	srcPanel, _ := ReadPanel(ctx, in)
 	b.man = &Manifest{Format: FormatName, ToolVersion: Version, CreatedAt: time.Now().UTC(), Mode: req.Mode,
@@ -122,6 +175,9 @@ func Backup(ctx context.Context, in *coolify.Instance, req BackupRequest, pr *Pr
 		err = b.discoverFull(ctx)
 	} else {
 		err = b.discoverSelective(ctx)
+	}
+	if b.needDone != nil {
+		b.needDone()
 	}
 	if err != nil {
 		stRead.Fail(err)
@@ -159,7 +215,13 @@ func Backup(ctx context.Context, in *coolify.Instance, req BackupRequest, pr *Pr
 		return nil, err
 	}
 	stMeasure.Finish(HumanBytes(b.man.TotalBytes))
+	return b, nil
+}
 
+// toFile writes the planned backup as one encrypted file.
+func (b *backupper) toFile(ctx context.Context, start time.Time) (res *BackupResult, err error) {
+	req, pr, in := b.req, b.pr, b.in
+	_ = in
 	if err = os.MkdirAll(req.OutputDir, 0o700); err != nil {
 		return nil, err
 	}
@@ -359,6 +421,14 @@ func resourceDir(r coolify.Resource) string {
 	return ""
 }
 
+// initNeed prepares the image decisions of a data backup.
+func (b *backupper) initNeed(ctx context.Context, rs []coolify.Resource) {
+	if b.req.Images != ImagesNeeded {
+		return
+	}
+	b.need, b.needDone = newImageNeed(ctx, b.in, rs, b.pr)
+}
+
 func (b *backupper) discoverSelective(ctx context.Context) error {
 	for _, r := range b.req.Resources {
 		if !r.Local() {
@@ -366,6 +436,7 @@ func (b *backupper) discoverSelective(ctx context.Context) error {
 				r.Label(), r.Name, r.ServerName)
 		}
 	}
+	b.initNeed(ctx, b.req.Resources)
 	ex, err := dbx.Collect(ctx, b.in, b.req.Resources)
 	if err != nil {
 		return err
@@ -441,14 +512,33 @@ func (b *backupper) fromContainers(ctx context.Context, r coolify.Resource) erro
 				b.addVolume(ctx, m.Name, r.UUID)
 			}
 		}
-		if b.wantImages(r) {
+		switch {
+		case b.wantImages(r):
 			b.addImage(c.Image, r.UUID)
+		case b.need != nil:
+			b.addNeeded(ctx, r, c.Image, composeServiceOf(c))
 		}
 	}
-	if r.Table == "applications" && b.wantImages(r) {
+	if r.Table == "applications" && (b.wantImages(r) || b.need != nil && b.need.keepsBuilt(r)) {
 		b.addDeployedImages(ctx, r)
 	}
 	return nil
+}
+
+// addNeeded stores an image of a data backup only when the new server could
+// not get it on its own, and records the others with how they come back.
+func (b *backupper) addNeeded(ctx context.Context, r coolify.Resource, ref, service string) {
+	if ref == "" || b.imgSeen[ref] || b.leftSeen[ref] {
+		return
+	}
+	keep, how, why := b.need.decide(ctx, r, ref, service)
+	if keep {
+		run.Logf("data backup: image %s of %s is kept: %s", ref, r.Name, why)
+		b.addImage(ref, r.UUID)
+		return
+	}
+	b.leftSeen[ref] = true
+	b.man.LeftImages = append(b.man.LeftImages, LeftImage{Ref: ref, Owner: r.UUID, How: how})
 }
 
 func (b *backupper) wantImages(r coolify.Resource) bool {
@@ -464,11 +554,13 @@ func (b *backupper) addDeployedImages(ctx context.Context, r coolify.Resource) {
 	if err != nil || commit == "" {
 		return
 	}
-	refs, err := docker.Images(ctx)
-	if err != nil {
-		return
+	// Listing the images takes many seconds on a server with hundreds of
+	// them: once per backup is enough.
+	if !b.refsRead {
+		b.refsRead = true
+		b.localRefs, _ = docker.Images(ctx)
 	}
-	for _, ref := range deployedImages(refs, r.UUID, commit) {
+	for _, ref := range deployedImages(b.localRefs, r.UUID, commit) {
 		b.addImage(ref, r.UUID)
 	}
 }
@@ -541,6 +633,7 @@ func (b *backupper) discoverFull(ctx context.Context) error {
 		}
 	}
 	b.man.Resources = all
+	b.initNeed(ctx, local)
 	var loc []struct {
 		User string `json:"user"`
 		Key  string `json:"key_uuid"`
@@ -734,6 +827,16 @@ func (b *backupper) planDumps(ctx context.Context, owners []string) {
 			if v == nil || v.vol.External {
 				continue
 			}
+			if b.req.Repo != nil && b.req.Repo.Physical != nil {
+				root, err := b.req.Repo.Physical(ctx, d)
+				if err != nil {
+					b.pr.Warn("%s: the change log cannot be followed (%v); it is saved as a dump instead", d.Container, err)
+				} else if root != "" {
+					v.physical, v.physDump = root, d
+					b.man.Physical = append(b.man.Physical, d.Volume)
+					continue
+				}
+			}
 			v.vol.Dumped = true
 			b.items = append(b.items, &saveItem{kind: "dump", dump: d})
 		}
@@ -749,7 +852,7 @@ func (b *backupper) pathSkip(root string) func(string) bool {
 
 // --- writing -------------------------------------------------------------------
 
-func (b *backupper) saveDatabase(ctx context.Context, w *archive.Writer, st *Step) error {
+func (b *backupper) saveDatabase(ctx context.Context, w entrySink, st *Step) error {
 	if b.req.Mode != ModeFull {
 		if err := w.AddBytes(entryExport, b.export); err != nil {
 			return err

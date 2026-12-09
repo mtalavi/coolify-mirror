@@ -191,8 +191,8 @@ func RcloneInstalled() bool { return run.Exists("rclone") }
 
 // RcloneRemotes lists the remotes configured in rclone ("gdrive:", "s3:").
 func RcloneRemotes(ctx context.Context) ([]string, error) {
-	if !RcloneInstalled() {
-		return nil, errNoRclone
+	if err := needRclone(ctx); err != nil {
+		return nil, err
 	}
 	out, err := run.Text(ctx, "rclone", "listremotes")
 	if err != nil {
@@ -208,6 +208,21 @@ func RcloneRemotes(ctx context.Context) ([]string, error) {
 }
 
 var errNoRclone = errors.New("rclone is not installed - install it (https://rclone.org/install/: curl https://rclone.org/install.sh | sudo bash) and add a destination with: rclone config")
+
+// needRclone installs rclone when it is missing (the pinned release, its
+// checksum verified) and says so; it fails only when that is not possible.
+func needRclone(ctx context.Context) error {
+	if RcloneInstalled() {
+		return nil
+	}
+	if _, err := EnsureRclone(ctx); err != nil {
+		return fmt.Errorf("%w (%v)", errNoRclone, err)
+	}
+	if !RcloneInstalled() {
+		return errNoRclone
+	}
+	return nil
+}
 
 // checkRemote fails early when dest names an rclone remote that does not exist.
 func checkRemote(ctx context.Context, dest string) error {
@@ -431,24 +446,94 @@ func ListBackupsAt(ctx context.Context, dest string) ([]StoredBackupAt, error) {
 	return out, nil
 }
 
-// PruneBackupsAt keeps the newest keep backups whose names start with prefix
-// in dest and deletes older ones (keep <= 0: keeps everything).
-func PruneBackupsAt(ctx context.Context, dest, prefix string, keep int) ([]string, error) {
-	if keep <= 0 {
+// Retention says which backups of a destination stay: the newest Last, and
+// the newest one of each of the last Daily days, Weekly weeks and Monthly
+// months that have a backup. All zero keeps everything.
+type Retention struct {
+	Last, Daily, Weekly, Monthly int
+	Hourly                       int
+}
+
+// Any reports whether the policy deletes anything at all.
+func (r Retention) Any() bool {
+	return r.Last > 0 || r.Hourly > 0 || r.Daily > 0 || r.Weekly > 0 || r.Monthly > 0
+}
+
+// String describes the policy ("7 newest + 4 weekly").
+func (r Retention) String() string {
+	var parts []string
+	add := func(n int, what string) {
+		if n > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", n, what))
+		}
+	}
+	add(r.Last, "newest")
+	add(r.Hourly, "hourly")
+	add(r.Daily, "daily")
+	add(r.Weekly, "weekly")
+	add(r.Monthly, "monthly")
+	if len(parts) == 0 {
+		return "all"
+	}
+	return strings.Join(parts, " + ")
+}
+
+// keepByRetention marks which of the backups (times newest first) stay.
+func keepByRetention(times []time.Time, r Retention) []bool {
+	keep := make([]bool, len(times))
+	if !r.Any() {
+		for i := range keep {
+			keep[i] = true
+		}
+		return keep
+	}
+	for i := range times {
+		if i < r.Last {
+			keep[i] = true
+		}
+	}
+	bucket := func(n int, key func(time.Time) string) {
+		seen := map[string]bool{}
+		for i, t := range times {
+			if len(seen) >= n {
+				break
+			}
+			if k := key(t.Local()); !seen[k] {
+				seen[k] = true
+				keep[i] = true
+			}
+		}
+	}
+	bucket(r.Hourly, func(t time.Time) string { return t.Format("2006-01-02 15") })
+	bucket(r.Daily, func(t time.Time) string { return t.Format("2006-01-02") })
+	bucket(r.Weekly, func(t time.Time) string { y, w := t.ISOWeek(); return fmt.Sprintf("%d-%02d", y, w) })
+	bucket(r.Monthly, func(t time.Time) string { return t.Format("2006-01") })
+	return keep
+}
+
+// PruneBackupsAt keeps the backups whose names start with prefix in dest
+// that the retention names and deletes the older ones (an empty policy
+// keeps everything).
+func PruneBackupsAt(ctx context.Context, dest, prefix string, keep Retention) ([]string, error) {
+	if !keep.Any() {
 		return nil, nil
 	}
 	all, err := ListBackupsAt(ctx, dest)
 	if err != nil {
 		return nil, err
 	}
-	var deleted []string
-	n := 0
+	var mine []StoredBackupAt
+	var times []time.Time
 	for _, b := range all {
-		if !strings.HasPrefix(b.Name, prefix) {
-			continue
+		if strings.HasPrefix(b.Name, prefix) {
+			mine = append(mine, b)
+			times = append(times, b.ModTime)
 		}
-		n++
-		if n <= keep {
+	}
+	stays := keepByRetention(times, keep)
+	var deleted []string
+	for i, b := range mine {
+		if stays[i] {
 			continue
 		}
 		if IsRemote(dest) {

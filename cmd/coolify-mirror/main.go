@@ -75,6 +75,10 @@ func realMain(args []string) int {
 		err = cmdNotify(ctx, args)
 	case "schedule":
 		err = cmdSchedule(ctx, args)
+	case "snapshots":
+		err = cmdSnapshots(ctx, args)
+	case "live":
+		err = cmdLive(ctx, args)
 	case "repair-panel":
 		err = cmdRepairPanel(ctx, args)
 	case "start-all":
@@ -133,6 +137,26 @@ Automatic off-site backups (back in minutes after losing the server)
                                             the same every day (systemd timer); schedule list|run NAME|remove NAME
   sudo coolify-mirror restore gdrive:coolify --recovery-key AGE-SECRET-KEY-1…
                                             on a new server: the newest backup of that folder, full or apps
+  sudo coolify-mirror schedule add --every 15min --full --data --incremental --to gdrive:coolify
+                                            small backups all day: only the data, only what changed
+  sudo coolify-mirror snapshots gdrive:coolify [--recovery-key KEY] [--check]
+                                            the backups of an incremental repository (--check verifies it)
+
+Live backup (what changes is at the destination within seconds)
+  sudo coolify-mirror live add --full --to gdrive:coolify-live [--name live] [--interval 2m] [--wal all]
+                                            a service that uploads what changed in the volumes and databases,
+                                            again and again, never pausing a container; nothing changed = nothing
+                                            sent. Every 15 s to a disk, SFTP, S3 and the like, every 2 min to
+                                            Google Drive, Dropbox, OneDrive (they limit requests); --interval
+                                            may ask for longer, never for less than that floor.
+                                            --project/--domain/--uuid/--all pick a part instead of --full.
+                                            --wal all (or names): PostgreSQL 12+ is followed by its change log
+                                            through a helper container - no dump per run, nothing changed in the
+                                            database, no restart. Without it a database that changed is dumped.
+  sudo coolify-mirror live status           running? last check, last change uploaded, failures
+  sudo coolify-mirror live remove NAME      stop it (the repository at the destination stays)
+  sudo coolify-mirror restore gdrive:coolify-live --recovery-key AGE-SECRET-KEY-1…
+                                            on a new server: the newest state (--snapshot ID: an older one)
   sudo coolify-mirror notify set --email ADDR --telegram CHAT_ID [--on failure|always|never]
                                             where reports go (Coolify's mail settings / Telegram bot are used);
                                             notify test · notify show · own SMTP: --smtp-host H --smtp-port 587
@@ -149,13 +173,21 @@ Backup
         --all                           every resource on this server
         --no-deps                       do not add databases the resources depend on
         --consistency pause|stop|live   how running containers are handled (default pause)
-        --images apps|all|none          which docker images to include (default apps)
+        --data                          a data backup: records, secrets, volumes and databases; apps are
+                                        rebuilt from Git, images kept only when they cannot be built or pulled again
+        --images apps|all|needed|none   which docker images to include (default apps; needed = what --data keeps)
         --include-backups               full mode: include /data/coolify/backups
         --output DIR                    where to write the file (default /data/coolify-mirror/backups)
         --serve                         share the file over HTTPS when done
         --to DEST                       upload to an rclone remote (name:folder) or a folder, check the copy
         --keep-remote N                 with --to: keep the N newest backups there (default 7, 0 = all)
+        --keep-hourly N --keep-daily N --keep-weekly N --keep-monthly N
+                                        with --to: also keep the newest of each of the last N hours, days, weeks, months
         --keep-local N                  with --to: keep the N newest uploaded backups here (default 0)
+        --incremental                   with --to: keep a repository there and upload only what changed
+                                        since the last backup (small and fast, fit for every 15 minutes);
+                                        every backup still restores on its own. Kept by default: the
+                                        newest 24, then one per day (7), per week (4), per month (6)
         --notify failure|always|never   with --to: report this run (default: notify set --on)
 
 Share
@@ -171,6 +203,8 @@ Restore
                                         CODE can also be an rclone path (gdrive:folder[/file.cmb]), a folder
                                         or an https:// address: a folder gives its newest backup
                                         (a folder shared by several servers asks for the file)
+        --snapshot ID                   an incremental repository: this backup instead of the newest
+                                        (see: coolify-mirror snapshots DEST)
         --yes                           do not ask for confirmation
         --on-conflict copy|skip         selective restore: resource already exists here
         --team ID                       selective restore: target team (default 0)
@@ -256,6 +290,9 @@ func cmdUpdate(ctx context.Context) error {
 		return nil
 	}
 	fmt.Printf("Updated coolify-mirror %s -> %s\n", engine.Version, v)
+	if n := engine.RestartLive(ctx); n > 0 {
+		fmt.Printf("Restarted %d live backup service(s) with the new version.\n", n)
+	}
 	return nil
 }
 
@@ -470,9 +507,16 @@ func cmdList(ctx context.Context, args []string) error {
 // the same parser so a timer never starts with options that fail every night.
 type backupFlags struct {
 	full, all, noDeps, includeBackups, serve, openFW bool
+	data, incremental, keepSet                       bool
+	keepDaily, keepWeekly, keepMonthly, keepHourly   int
 	projects, domains, uuids, consistency, images    string
 	output, mode, host, to, notifyOn, schedName      string
 	port, keepRemote, keepLocal                      int
+}
+
+// retention is what stays at the destination.
+func (o *backupFlags) retention() engine.Retention {
+	return engine.Retention{Last: o.keepRemote, Hourly: o.keepHourly, Daily: o.keepDaily, Weekly: o.keepWeekly, Monthly: o.keepMonthly}
 }
 
 func parseBackupFlags(args []string) (*backupFlags, error) {
@@ -496,6 +540,12 @@ func parseBackupFlags(args []string) (*backupFlags, error) {
 	fs.StringVar(&o.to, "to", "", "")
 	fs.IntVar(&o.keepRemote, "keep-remote", 7, "")
 	fs.IntVar(&o.keepLocal, "keep-local", 0, "")
+	fs.IntVar(&o.keepDaily, "keep-daily", 0, "")
+	fs.IntVar(&o.keepHourly, "keep-hourly", 0, "")
+	fs.IntVar(&o.keepWeekly, "keep-weekly", 0, "")
+	fs.IntVar(&o.keepMonthly, "keep-monthly", 0, "")
+	fs.BoolVar(&o.data, "data", false, "")
+	fs.BoolVar(&o.incremental, "incremental", false, "")
 	fs.StringVar(&o.notifyOn, "notify", "", "")
 	fs.StringVar(&o.schedName, "schedule-name", "", "")
 	if err := fs.Parse(args); err != nil {
@@ -509,13 +559,38 @@ func parseBackupFlags(args []string) (*backupFlags, error) {
 	default:
 		return nil, fmt.Errorf("--consistency %q: use pause, stop or live", o.consistency)
 	}
-	switch o.images {
-	case engine.ImagesApps, engine.ImagesAll, engine.ImagesNone:
-	default:
-		return nil, fmt.Errorf("--images %q: use apps, all or none", o.images)
+	imagesSet := false
+	fs.Visit(func(f *flag.Flag) {
+		imagesSet = imagesSet || f.Name == "images"
+		o.keepSet = o.keepSet || strings.HasPrefix(f.Name, "keep-") && f.Name != "keep-local"
+	})
+	if o.incremental {
+		if o.to == "" {
+			return nil, errors.New("--incremental needs --to DEST (an rclone remote or a folder): the repository lives there")
+		}
+		if o.serve {
+			return nil, errors.New("--incremental and --serve do not go together")
+		}
+		if !o.keepSet {
+			// Frequent small backups: a day of them, then thinner with age.
+			o.keepRemote, o.keepDaily, o.keepWeekly, o.keepMonthly = 24, 7, 4, 6
+		}
 	}
-	if o.keepRemote < 0 || o.keepLocal < 0 {
-		return nil, errors.New("--keep-remote and --keep-local take 0 or more")
+	if o.data {
+		// A data backup: records, secrets, volumes and databases; only the
+		// images that could not be built or pulled again.
+		if imagesSet && o.images != engine.ImagesNeeded {
+			return nil, fmt.Errorf("--data stores only the images that cannot be built or pulled again; leave out --images %s", o.images)
+		}
+		o.images = engine.ImagesNeeded
+	}
+	switch o.images {
+	case engine.ImagesApps, engine.ImagesAll, engine.ImagesNone, engine.ImagesNeeded:
+	default:
+		return nil, fmt.Errorf("--images %q: use apps, all, needed or none", o.images)
+	}
+	if o.keepRemote < 0 || o.keepLocal < 0 || o.keepHourly < 0 || o.keepDaily < 0 || o.keepWeekly < 0 || o.keepMonthly < 0 {
+		return nil, errors.New("--keep-remote, --keep-daily, --keep-weekly, --keep-monthly and --keep-local take 0 or more")
 	}
 	switch o.notifyOn {
 	case "", "always", "failure", "never":
@@ -538,7 +613,7 @@ func cmdBackup(ctx context.Context, args []string) error {
 		if *serve {
 			return errors.New("--to and --serve do not go together")
 		}
-		off = &offsiteRun{dest: o.to, localDir: o.output, keepRemote: o.keepRemote, keepLocal: o.keepLocal, notifyOn: o.notifyOn, name: o.schedName, started: time.Now()}
+		off = &offsiteRun{dest: o.to, localDir: o.output, keepRemote: o.retention(), keepLocal: o.keepLocal, notifyOn: o.notifyOn, name: o.schedName, started: time.Now()}
 		if o.schedName != "" {
 			engine.LockWait = 6 * time.Hour // a timer waits for a backup or restore that is still running
 		}
@@ -555,6 +630,9 @@ func cmdBackup(ctx context.Context, args []string) error {
 	}
 	req := engine.BackupRequest{Mode: engine.ModeSelective, OutputDir: *output, Consistency: *consistency,
 		Images: *images, IncludeBackups: *includeBackups}
+	if o.incremental {
+		req.Repo = &engine.RepoJob{Dest: o.to, Job: o.schedName, Keep: o.retention()}
+	}
 	if *full {
 		req.Mode = engine.ModeFull
 	} else {
@@ -585,11 +663,17 @@ func cmdBackup(ctx context.Context, args []string) error {
 	if err != nil {
 		return off.fail(ctx, in, err)
 	}
+	if off != nil && o.incremental {
+		return off.finishRepo(ctx, in, res)
+	}
 	if off != nil {
 		return off.finish(ctx, in, res)
 	}
 	fmt.Printf("\nBackup complete in %s\n  file: %s\n  size: %s (data: %s)\n  key:  %s\n",
 		engine.HumanDuration(res.Duration), res.Path, engine.HumanBytes(res.Size), engine.HumanBytes(res.RawBytes), res.Key)
+	if l := engine.ImagesLine(res.Manifest); l != "" {
+		fmt.Println("  " + l)
+	}
 	if !*serve {
 		fmt.Printf("\nShare it with:  %s serve %s\n", os.Args[0], res.Path)
 		return nil
@@ -868,6 +952,7 @@ func cmdRestore(ctx context.Context, args []string) error {
 	recoveryKey := fs.String("recovery-key", "", "")
 	recoveryKeyFile := fs.String("recovery-key-file", "", "")
 	_ = fs.Bool("latest", true, "") // a folder or a remote folder always gives its newest backup
+	snapshot := fs.String("snapshot", "", "")
 	var setDomains multiFlag
 	fs.Var(&setDomains, "set-domain", "")
 	src, rest := firstArg(args)
@@ -878,7 +963,7 @@ func cmdRestore(ctx context.Context, args []string) error {
 		return errors.New("usage: coolify-mirror restore CODE|LINK|FILE")
 	}
 	// In a terminal without options: the same interactive restore as the menu.
-	if !*yes && *key == "" && *recoveryKey == "" && *recoveryKeyFile == "" && !*noStart && !*verifyRedeploy && len(setDomains) == 0 && *panelURL == engine.PanelKeep &&
+	if !*yes && *key == "" && *recoveryKey == "" && *recoveryKeyFile == "" && !*noStart && !*verifyRedeploy && len(setDomains) == 0 && *panelURL == engine.PanelKeep && *snapshot == "" &&
 		term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())) {
 		return ui.RunRestore(ctx, src)
 	}
@@ -905,7 +990,7 @@ func cmdRestore(ctx context.Context, args []string) error {
 	}
 	pr := engine.NewProgress("Download")
 	stop := printProgress(pr)
-	f, err := engine.Fetch(ctx, src, *key, pr)
+	f, err := engine.Fetch(ctx, engine.WithSnapshot(src, *snapshot), *key, pr)
 	stop()
 	if err != nil {
 		return err

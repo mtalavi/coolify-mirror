@@ -13,8 +13,9 @@
 </p>
 
 <p align="center">
-  <b>Migrate Coolify to a new server: back up one domain, a few, or a whole Coolify server — then restore it on another Coolify by pasting one command.</b><br>
+  <b>Backup, live backup and migration for Coolify: back up one domain, a few, or a whole Coolify server — then restore it on another Coolify by pasting one command.</b><br>
   Projects, environments, env vars, secrets, volumes, files, images and proxy settings arrive intact and start through Coolify itself.<br>
+  <b>New:</b> data backups without the app images, incremental backups every 15 minutes and a live backup within seconds of every change — <a href="#-data-backup-incremental-and-live-backup">data, incremental and live backup</a>.<br>
   <b>New in 1.10:</b> automatic off-site backups — every night to Google Drive, S3, SFTP or a folder; lost the server? <a href="#-automatic-off-site-backups--lost-the-server-back-in-minutes">back in minutes</a>.
 </p>
 
@@ -29,6 +30,7 @@
   <a href="https://coolify-mirror.pages.dev"><b>Website</b></a> ·
   <a href="#-quick-start--move-apps-in-4-steps"><b>Quick start</b></a> ·
   <a href="#-automatic-off-site-backups--lost-the-server-back-in-minutes"><b>Off-site backups</b></a> ·
+  <a href="#-data-backup-incremental-and-live-backup"><b>Data &amp; live backup</b></a> ·
   <a href="#-install">Install</a> ·
   <a href="#-walkthrough--every-screen">Walkthrough</a> ·
   <a href="#-how-it-works">How it works</a> ·
@@ -163,6 +165,100 @@ It takes the newest backup of that folder (or a file, or an `https://` address; 
 | Reports | email / Telegram on failure (or every run) · last result in the menu and `schedule list` |
 | Iran | Google Drive and Telegram are blocked from servers inside Iran — use an S3 bucket or SFTP inside the country, and email |
 
+## 🗂️ Data backup, incremental and live backup
+
+A whole-server backup carries the image of every app, and the images are often most of its size. On two production servers, images and build cache were 11.3 GB next to 1.8 GB of volumes on one, and 57.6 GB plus 29.75 GB of build cache next to 8.2 GB of volumes on the other. A **data backup** stores only what cannot be downloaded again, so it is a fraction of a full image backup — small enough to upload **every 15 minutes** (incremental) or **within seconds of every change** (live). The restore is the usual one, with the recovery key.
+
+The menu has all three: `sudo coolify-mirror` → **Data backup · live backup** (the whole server or picked projects; once now, on a schedule, incremental, or live).
+
+### Data backup — only what cannot be downloaded again
+
+`--data` stores Coolify's own records and secrets, the volumes, the databases (PostgreSQL, MySQL and MariaDB as native dumps, other engines as files) and the server-side files of each resource. Apps are **not** stored as images: after a restore Coolify builds each app from Git at the same commit and connects it to its data; images from a registry are pulled again. So the new server must reach the apps' Git repositories and registries.
+
+An image is kept only when it could neither be built from Git by Coolify nor pulled from a registry — for example an app whose custom build command is a script (a plain `docker compose … build` is built again from Git like any other), or when Docker Hub cannot be reached at backup time. The backup says what it did:
+
+```
+Images: 1 kept (cannot be built or pulled again), 6 left out (2 built from Git by Coolify, 4 pulled from their registry)
+```
+
+```bash
+sudo coolify-mirror backup --full --data --to gdrive:coolify --keep-remote 7       # the whole server
+sudo coolify-mirror backup --project Shop,Blog --data --to gdrive:coolify          # chosen projects (or --domain, --uuid, --all)
+sudo coolify-mirror schedule add --at 03:30 --full --data --to gdrive:coolify --keep-remote 7
+```
+
+At the destination `--keep-remote N` keeps the newest N backups; `--keep-hourly N`, `--keep-daily N`, `--keep-weekly N` and `--keep-monthly N` also keep the newest of each of the last N hours, days, weeks and months. When the destination is an rclone remote and rclone is missing, it is installed automatically (a pinned version, SHA-256 checked).
+
+### Incremental backup — only what changed, every 15 minutes
+
+`--incremental` (with `--to DEST`) keeps a repository at the destination, `DEST/<host>.cmrepo`. Every backup uploads only what changed since the last one — deduplicated, compressed and encrypted — so it can run all day. Every backup (snapshot) still restores on its own.
+
+```bash
+sudo coolify-mirror recovery-key create --email you@example.com                 # first, once
+sudo coolify-mirror schedule add --every 15min --full --data --incremental --to gdrive:coolify
+sudo coolify-mirror snapshots gdrive:coolify                                     # the backups in the repository
+sudo coolify-mirror snapshots gdrive:coolify --check                             # also verify the repository
+```
+
+| | |
+|---|---|
+| Engine | [restic](https://restic.net) (free software, BSD-2), installed automatically (pinned 0.20.0, SHA-256 checked); it reaches the destination through rclone or a local folder |
+| Key | the repository password is random; a copy encrypted to the recovery key lies next to the repository (`<host>.cmrepo.key`), so the recovery key alone opens it on any new server. A recovery key must exist first (`recovery-key create`) |
+| Short pause | a first pass uploads what changed while the containers run; then containers are paused only for a short final pass |
+| Schedule | `--every` takes minutes that divide the hour (1, 2, 5, 10, 15, 20, 30) or hours that divide the day (1, 2, 3, 4, 6, 8, 12), e.g. `--every 2h`; `--at 03:30` still works |
+| Kept | without a keep flag: the newest 24, then one per day (7), per week (4), per month (6). Freed space is reclaimed at most once a day; the repository's structure is checked once a week automatically |
+| Restore | `restore DEST --recovery-key KEY` restores the newest snapshot through the normal restore; `--snapshot ID` picks another one (IDs from `snapshots DEST --recovery-key KEY` on the new server) |
+
+In the lab the first backup uploaded everything and the second only the change.
+
+### Live backup — what changed, every few seconds
+
+`live add` starts a small systemd service that, again and again, uploads what changed in the volumes and databases to an incremental repository. No container is ever paused. When nothing changed, nothing is uploaded and no snapshot is made. `--data` is implied; without a scope flag it follows the whole server.
+
+```bash
+sudo coolify-mirror live add --full --to gdrive-crypt:coolify-live
+sudo coolify-mirror live status                # running or not, last check, last change uploaded, failures
+sudo coolify-mirror live list
+sudo coolify-mirror live remove live           # stops it here; the repository at the destination stays
+```
+
+How often it runs follows the destination, by itself:
+
+| Destination | Interval |
+|---|---|
+| Storage that takes many small writes well: a local disk or folder, SFTP, S3 and S3-compatible, B2, FTP, SMB, WebDAV, Swift, Azure Blob, Google Cloud Storage… | every **15 seconds** |
+| Consumer cloud drives: Google Drive, Dropbox, OneDrive and others (they limit requests) | every **2 minutes** |
+
+`--interval` can ask for a longer interval; a shorter one than the floor of the destination is raised to the floor. Wrappers such as an rclone `crypt` remote are looked through: the storage underneath decides.
+
+| `live add` flag | Meaning |
+|---|---|
+| `--to DEST` | an rclone remote (`name:folder`) or a folder |
+| `--name NAME` | the name of this live backup (default `live`) |
+| `--interval 30s\|2m\|10m` | a longer interval than the destination's floor |
+| `--wal all\|NAMES` | follow PostgreSQL by its write-ahead log (below); off by default |
+| `--full` / `--project` / `--domain` / `--uuid` / `--all` | what to follow, as in `backup` |
+| `--keep-remote` / `--keep-hourly` / `--keep-daily` / `--keep-weekly` / `--keep-monthly` | what is kept; default: the newest 30, then 24 hourly, 7 daily, 4 weekly |
+
+**Databases.** By default PostgreSQL, MySQL and MariaDB are dumped again only when their write position moved (and at least every 30 minutes); other engines are copied as files.
+
+**`--wal all`** (or a comma list of container names / resource UUIDs) follows PostgreSQL 12 or newer by its write-ahead log instead of dumping it. A small helper container next to the database (same image, same network namespace, named `cm-wal-…`) receives every change as it is written; a base copy is taken once and again daily (or when the log outgrows it). Nothing in the database is changed: no replication slot, no setting, no restart. If the helper falls too far behind, a new base copy is taken; if replication is refused, that database falls back to dumps with a warning. On restore PostgreSQL itself replays the log up to the last received change.
+
+**Status and reports.** `live status` shows whether it runs, the interval and destination class, the last check, the last change uploaded, counts, which databases are followed by their change log, and failures. After 5 failed runs in a row a notification is sent (the same channels as scheduled backups, `notify set`), and another when it works again.
+
+**Restore** is the usual one. On a new server with the same Coolify version and the same rclone destination:
+
+```bash
+sudo coolify-mirror restore gdrive-crypt:coolify-live --recovery-key AGE-SECRET-KEY-1…
+```
+
+It brings back the newest state at the destination — as if the server had been restarted a moment ago. `--snapshot ID` picks an older one.
+
+**Measured** with an SFTP destination: a row written to PostgreSQL was at the destination 6–8 seconds later; an idle run takes about 2 seconds and uploads nothing. On a production server with 70 containers and 57 GB of images, the data backup of the whole server was 3.1 GB (10 images kept, 45 left out); the second incremental run uploaded 5.8 MB, and a live run to an encrypted Google Drive remote took about 30 seconds.
+
+> [!IMPORTANT]
+> Live backup is not synchronous replication: what was written in the last interval before the server died (seconds on fast storage, up to 2 minutes on cloud drives) can be missing. MySQL and MariaDB have no change-log option yet — they are dumped when they change. The first run uploads everything.
+
 ---
 
 ## ✨ Why
@@ -180,6 +276,7 @@ Coolify's own backup covers its database. Moving **one app** to a new server —
 | 🧰 **Host dependencies travel too** | Files on the host that custom build/start commands or helper files use (a build policy script under `/data/coolify/ops`, …) and named `docker buildx` builders are carried and restored; system files are checked on the target before anything changes. A selective restore keeps an identical file already on the target and never replaces a different one (it stops before changing anything). |
 | ✅ **SUCCESS means it really works** | A resource counts as running only when the services that ran on the source are up, stay healthy for 30 s without restarting, and each domain answers through the local Traefik. `--verify-redeploy` also rebuilds every app once on the target to prove later deploys work. |
 | 🌐 **Domains last** | Right before anything starts you can keep or change every domain. |
+| 🗂️ **Data, incremental and live backup** | `--data` keeps only what cannot be downloaded again (records, secrets, volumes, databases); Coolify rebuilds the apps from Git. `--incremental` uploads only what changed, every 15 minutes. `live add` uploads changes every 15 seconds to 2 minutes, without pausing anything. [More](#-data-backup-incremental-and-live-backup) |
 | ♻️ **Preflight + rollback** | Exact-version check, conflict and domain detection, disk space, bundle validation and a trial import in a rolled-back transaction run **before** anything changes; a failure in the middle puts the target back the way it was. |
 
 ### Compared with copying the whole server
@@ -350,6 +447,7 @@ Every deletion lists what goes and needs a **Yes** (the default is *No*):
 |---|---|
 | **Application images** *(default)* | Apps built by Coolify start from the shipped image — no rebuild. Public images (postgres, wordpress…) are pulled. |
 | **All images** | Everything is in the file — works without internet / Docker Hub. Bigger file. |
+| **Only what cannot be built or pulled again** (data backup, `--data`) | Coolify builds apps from Git at the same commit and pulls registry images; only images that can come back neither way are in the file. Small and still complete. |
 | **No images** | Smallest file; Coolify pulls everything and **rebuilds** apps from Git. |
 </details>
 
@@ -419,6 +517,12 @@ coolify-mirror recovery-key create --email you@example.com  # the key that opens
 coolify-mirror backup --full --to gdrive:coolify --keep-remote 7 --keep-local 0   # off-site: upload, check, free the disk
 coolify-mirror schedule add --at 03:30 --full --to gdrive:coolify --keep-remote 7 # every night (systemd timer)
 coolify-mirror restore gdrive:coolify --recovery-key AGE-SECRET-KEY-1…           # newest backup, on a new server
+coolify-mirror backup --full --data --to gdrive:coolify                          # data only: apps come back from Git
+coolify-mirror schedule add --every 15min --full --data --incremental --to gdrive:coolify  # only what changed, all day
+coolify-mirror snapshots gdrive:coolify [--recovery-key KEY] [--check]           # the backups of an incremental repository
+coolify-mirror restore gdrive:coolify --recovery-key AGE-SECRET-KEY-1… --snapshot ID   # an older snapshot
+coolify-mirror live add --full --to gdrive-crypt:coolify-live                    # live backup (systemd service)
+coolify-mirror live status | live list | live remove NAME                        # its state, or stop it
 coolify-mirror start-all                                # start anything stopped (compose apps from their images)
 coolify-mirror update                                   # install the latest release (SHA-256 checked)
 coolify-mirror files                                    # what the tool keeps here, with sizes
@@ -433,18 +537,25 @@ coolify-mirror files delete NAME… | --backups | --all [--yes]   # free the dis
 | `backup` | `--project p,q` / `--domain a,b` / `--uuid u` / `--all` / `--full` | what to back up (`--project`: everything in the project; its name, `name/environment` or one of its domains) |
 | | `--no-deps` | don't add databases/services the apps depend on |
 | | `--consistency pause\|stop\|live` | see the table above |
-| | `--images apps\|all\|none` | see the table above |
+| | `--images apps\|all\|needed\|none` | see the table above (`needed` = what `--data` keeps) |
+| | `--data` | a data backup: records, secrets, volumes and databases; apps are rebuilt from Git, images kept only when they cannot be built or pulled again |
 | | `--include-backups` | full: also `/data/coolify/backups` |
 | | `--output DIR` | default `/data/coolify-mirror/backups` |
 | | `--serve --mode proxy\|direct --port 8123 --host IP --open-firewall` | share right after (HTTPS; proxy = port 443) |
 | | `--to DEST --keep-remote N --keep-local N --notify failure\|always\|never` | off-site: upload to an rclone remote (`name:folder`) or a folder, check it, keep N there (default 7) and N here (default 0) |
+| | `--keep-hourly N --keep-daily N --keep-weekly N --keep-monthly N` | with `--to`: also keep the newest of each of the last N hours, days, weeks, months |
+| | `--incremental` | with `--to`: a repository at the destination (`DEST/<host>.cmrepo`); only what changed is uploaded, every snapshot restores on its own. Kept by default: newest 24, then 7 daily, 4 weekly, 6 monthly |
 | `recovery-key` | `create [--email A] [--telegram ID]` · `show` · `add age1…` · `send KEY` · `remove` | the key that opens every new backup on any server |
 | `schedule` | `add --at 03:30 [--name N] <backup flags with --to>` · `list` · `run NAME` · `remove NAME` | backups on a systemd timer |
+| | `add --every 15min\|2h …` | every few minutes (1, 2, 5, 10, 15, 20, 30) or hours (1, 2, 3, 4, 6, 8, 12) instead of `--at` |
+| `snapshots` | `DEST [--recovery-key KEY] [--check]` | the backups of an incremental repository; `--check` verifies it |
+| `live` | `add <scope flags> --to DEST [--name N] [--interval 30s] [--wal all\|NAMES] [--keep-…]` · `list` · `status [NAME]` · `remove NAME` | live backup: a systemd service that uploads what changed every 15 s (fast storage) or 2 min (cloud drives) |
 | `notify` | `set --email A --telegram ID [--on failure\|always\|never] [--smtp-host …] [--telegram-token …]` · `test` · `show` · `off` | where reports and the recovery key go (Coolify's mail / Telegram settings by default) |
 | `serve` | `--key`, `--mode`, `--port`, `--host`, `--open-firewall`, `--detach`, `--ttl 24h` | share an existing file |
 | `restore` | `CODE` / link / file | a share code `HOST[:PORT]/xxxx-…`, a full link, or a `.cmb` file |
 | | `--key KEY` | for a file (or a link without `#key=`) |
 | | `--recovery-key KEY` / `--recovery-key-file F` | open a backup made with a recovery key; the source may be an rclone path (`gdrive:folder` = its newest backup), a folder or an `https://` address |
+| | `--snapshot ID` | an incremental or live repository: this snapshot instead of the newest (see `snapshots DEST`) |
 | | `--yes` | no questions |
 | | `--on-conflict copy\|skip` | resource already exists here |
 | | `--team ID` | target team (selective) |
@@ -502,6 +613,7 @@ Coolify ships often, and the tool relies on parts of it (database tables, PHP cl
 - **GitHub webhooks**, **DNS** and **scheduled tasks/backups** still point to / run on the old server — switch them when you move. Cloudflare DNS records that Coolify 4.4 manages are not carried by a selective backup (they point at the old server); create them again from the resource's Domains page.
 - Coolify 4.4 only connects to private addresses (an S3 or a secret manager on your LAN) that are allowed under *Settings → Advanced*. That is a server setting, not part of a selective backup — the restore names any such address before you confirm, so you can allow it on the new server first.
 - Different CPU architecture (amd64 → arm64): shipped images can't be used, Coolify rebuilds.
+- A **data backup** leaves out images that Coolify can build from Git or pull again, so the new server must reach those repositories and registries. A **live backup** is not synchronous replication: what was written in the last interval (seconds on fast storage, up to 2 minutes on cloud drives) before the server died can be missing; MySQL and MariaDB have no change-log option yet.
 - Host dependencies are found in Coolify's settings and the resource's folder on the source. A host file referenced only from inside the git repository can't be seen; `--verify-redeploy` proves (or disproves) the build on the target.
 - Coolify builds Docker Compose applications on every deploy (it clones the repository even when the images are there). After a restore the tool starts them from the shipped images instead — with the compose file and `.env` Coolify generates for the target and Coolify's own start command — so a slow or offline target is no problem. Later deploys are Coolify's again, which is why build dependencies are carried and checked too.
 

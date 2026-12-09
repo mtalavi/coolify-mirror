@@ -20,7 +20,7 @@ import (
 type offsiteRun struct {
 	dest       string
 	localDir   string // where the backup is written first (--output)
-	keepRemote int
+	keepRemote engine.Retention
 	keepLocal  int
 	notifyOn   string
 	name       string
@@ -38,9 +38,6 @@ func (o *offsiteRun) precheck(ctx context.Context) error {
 		return errors.New("no recovery key yet: without it a backup kept off this server cannot be opened after losing the server - create one first: sudo coolify-mirror recovery-key create")
 	}
 	if engine.IsRemote(o.dest) {
-		if !engine.RcloneInstalled() {
-			return errors.New("rclone is not installed - install it (curl https://rclone.org/install.sh | sudo bash) and add the destination with: rclone config")
-		}
 		if _, err := engine.ListBackupsAt(ctx, o.dest); err != nil && !strings.Contains(err.Error(), "directory not found") {
 			return fmt.Errorf("the destination %s does not work: %w", o.dest, err)
 		}
@@ -73,6 +70,9 @@ func (o *offsiteRun) fail(ctx context.Context, in *coolify.Instance, err error) 
 
 func (o *offsiteRun) finish(ctx context.Context, in *coolify.Instance, res *engine.BackupResult) error {
 	fmt.Printf("\nBackup ready: %s (%s), Coolify %s\n", filepath.Base(res.Path), engine.HumanBytes(res.Size), res.Manifest.Source.CoolifyVersion)
+	if l := engine.ImagesLine(res.Manifest); l != "" {
+		fmt.Println("  " + l)
+	}
 	pr := engine.NewProgress("Upload")
 	st := pr.Add("Upload to "+o.dest+" and check the copy", res.Size)
 	stop := printProgress(pr)
@@ -107,13 +107,85 @@ func (o *offsiteRun) finish(ctx context.Context, in *coolify.Instance, res *engi
 	engine.SaveResult(r)
 	fmt.Printf("Uploaded and checked: %s\n", engine.HumanBytes(res.Size))
 	if len(r.Deleted) > 0 {
-		fmt.Printf("Older backups removed at the destination (keeping %d): %s\n", o.keepRemote, strings.Join(r.Deleted, ", "))
+		fmt.Printf("Older backups removed at the destination (keeping %s): %s\n", o.keepRemote, strings.Join(r.Deleted, ", "))
 	}
 	if len(removed) > 0 {
 		fmt.Printf("Removed here after the checked upload: %s\n", strings.Join(removed, ", "))
 	}
 	fmt.Println("It opens with the recovery key on any server: sudo coolify-mirror restore " + o.dest + " --recovery-key …")
 	o.notify(ctx, in, r)
+	return nil
+}
+
+// finishRepo reports an incremental backup: it is already at the destination.
+func (o *offsiteRun) finishRepo(ctx context.Context, in *coolify.Instance, res *engine.BackupResult) error {
+	fmt.Printf("\nBackup complete in %s: snapshot %s in %s\n  read %s, uploaded %s (only what changed)\n",
+		engine.HumanDuration(res.Duration), short(res.Snapshot), res.Repo, engine.HumanBytes(res.RawBytes), engine.HumanBytes(res.Uploaded))
+	if l := engine.ImagesLine(res.Manifest); l != "" {
+		fmt.Println("  " + l)
+	}
+	r := engine.OffsiteResult{Name: o.name, OK: true, File: "snapshot " + short(res.Snapshot), Dest: o.dest, Size: res.Uploaded,
+		Started: o.started, Kept: "nothing here (incremental repository)", Duration: engine.HumanDuration(time.Since(o.started))}
+	if res.Removed > 0 {
+		fmt.Printf("Older snapshots removed (keeping %s): %d\n", o.keepRemote, res.Removed)
+	}
+	if note := engine.CheckRepoIfDue(ctx, o.dest, res.Manifest.Source.Hostname); note != "" {
+		fmt.Println(note)
+		if strings.HasPrefix(note, "!") {
+			r.OK, r.Error = false, note
+		}
+	}
+	engine.SaveResult(r)
+	fmt.Println("It opens with the recovery key on any server: sudo coolify-mirror restore " + o.dest + " --recovery-key …")
+	o.notify(ctx, in, r)
+	if !r.OK {
+		return errors.New(r.Error)
+	}
+	return nil
+}
+
+func short(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
+}
+
+// cmdSnapshots lists (and checks) the backups of an incremental repository.
+func cmdSnapshots(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("snapshots", flag.ContinueOnError)
+	key := fs.String("recovery-key", "", "")
+	keyFile := fs.String("recovery-key-file", "", "")
+	check := fs.Bool("check", false, "")
+	src, rest := firstArg(args)
+	if err := fs.Parse(rest); err != nil {
+		return err
+	}
+	if src == "" {
+		return errors.New("usage: coolify-mirror snapshots DEST [--recovery-key KEY] [--check]")
+	}
+	if *key == "" && *keyFile != "" {
+		b, err := os.ReadFile(*keyFile)
+		if err != nil {
+			return err
+		}
+		*key = strings.TrimSpace(string(b))
+	}
+	list, at, err := engine.ListSnapshotsAt(ctx, src, *key)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Repository %s (server %s): %d backup(s)\n", at.Path, at.Host, len(list))
+	for _, s := range list {
+		fmt.Printf("  %s  %s  %-9s  %s\n", s.ShortID, s.Time.Local().Format("2006-01-02 15:04"), s.Mode(), s.Job())
+	}
+	if *check {
+		fmt.Println("Checking the repository …")
+		if err := engine.CheckRepo(ctx, *at, *key); err != nil {
+			return err
+		}
+		fmt.Println("The repository is sound.")
+	}
 	return nil
 }
 
@@ -372,16 +444,19 @@ func cmdSchedule(ctx context.Context, args []string) error {
 		for i := 0; i < len(args); i++ {
 			a := args[i]
 			switch {
-			case a == "--name" || a == "--at":
+			case a == "--name" || a == "--at" || a == "--every":
 				if i+1 >= len(args) {
 					return fmt.Errorf("%s needs a value", a)
+				}
+				if a == "--every" {
+					a = "--at"
 				}
 				if err := fs.Set(strings.TrimPrefix(a, "--"), args[i+1]); err != nil {
 					return err
 				}
 				i++
-			case strings.HasPrefix(a, "--name=") || strings.HasPrefix(a, "--at="):
-				kv := strings.SplitN(strings.TrimPrefix(a, "--"), "=", 2)
+			case strings.HasPrefix(a, "--name=") || strings.HasPrefix(a, "--at=") || strings.HasPrefix(a, "--every="):
+				kv := strings.SplitN(strings.TrimPrefix(strings.Replace(a, "--every=", "--at=", 1), "--"), "=", 2)
 				if err := fs.Set(kv[0], kv[1]); err != nil {
 					return err
 				}
@@ -411,7 +486,11 @@ func cmdSchedule(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Scheduled %q: %s (%s), then upload to %s, check the copy, free this server's disk.\n", *name, cal, strings.Join(rest, " "), to)
+		if bf.incremental {
+			fmt.Printf("Scheduled %q: %s (%s): only what changed goes to the repository in %s.\n", *name, cal, strings.Join(rest, " "), to)
+		} else {
+			fmt.Printf("Scheduled %q: %s (%s), then upload to %s, check the copy, free this server's disk.\n", *name, cal, strings.Join(rest, " "), to)
+		}
 		fmt.Println("Status: sudo coolify-mirror schedule status · run once now: sudo coolify-mirror schedule run " + *name)
 		return nil
 	case "run", "run-now":

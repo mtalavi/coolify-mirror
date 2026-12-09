@@ -36,7 +36,9 @@ type Schedule struct {
 
 var scheduleName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,40}$`)
 
-// OnCalendar turns "03:30", "3:30", "daily", "hourly" or a systemd calendar
+var everyRe = regexp.MustCompile("^(?:every ?)?([0-9]{1,2}) ?(m|min|mins|minutes|h|hour|hours)$")
+
+// OnCalendar turns "15min", "2h", "03:30", "3:30", "daily", "hourly" or a systemd calendar
 // expression into the OnCalendar value of a timer.
 func OnCalendar(at string) (string, error) {
 	at = strings.TrimSpace(at)
@@ -50,6 +52,21 @@ func OnCalendar(at string) (string, error) {
 			return "", fmt.Errorf("%q is not a time of day", at)
 		}
 		return fmt.Sprintf("*-*-* %02d:%02d:00", h, mi), nil
+	}
+	// "15min", "5m", "2h": every so often, on the clock.
+	if m := everyRe.FindStringSubmatch(strings.ToLower(at)); m != nil {
+		var n int
+		fmt.Sscanf(m[1], "%d", &n)
+		if strings.HasPrefix(m[2], "m") {
+			if n < 1 || n > 30 || 60%n != 0 {
+				return "", fmt.Errorf("%q: minutes must divide the hour (1, 2, 5, 10, 15, 20, 30)", at)
+			}
+			return fmt.Sprintf("*:0/%d:00", n), nil
+		}
+		if n < 1 || n > 12 || 24%n != 0 {
+			return "", fmt.Errorf("%q: hours must divide the day (1, 2, 3, 4, 6, 8, 12)", at)
+		}
+		return fmt.Sprintf("0/%d:00:00", n), nil
 	}
 	if strings.ContainsAny(at, "\n\r") {
 		return "", fmt.Errorf("%q is not a time", at)

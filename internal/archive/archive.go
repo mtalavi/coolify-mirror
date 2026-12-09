@@ -16,6 +16,7 @@ package archive
 import (
 	"archive/tar"
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -339,5 +340,58 @@ func PublicKeyOf(secret string) (string, error) {
 // ValidPublicKey reports whether s is an age X25519 public key (age1...).
 func ValidPublicKey(s string) error {
 	_, err := age.ParseX25519Recipient(strings.TrimSpace(s))
+	return err
+}
+
+// SealFor encrypts a small secret to recovery keys (age1... public keys):
+// it opens with any of their secret halves.
+func SealFor(data []byte, recovery []string) ([]byte, error) {
+	var rs []age.Recipient
+	for _, rk := range recovery {
+		r, err := age.ParseX25519Recipient(strings.TrimSpace(rk))
+		if err != nil {
+			return nil, fmt.Errorf("recovery key %q: %w", rk, err)
+		}
+		rs = append(rs, r)
+	}
+	if len(rs) == 0 {
+		return nil, errors.New("no recovery key to encrypt to")
+	}
+	var buf bytes.Buffer
+	w, err := age.Encrypt(&buf, rs...)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := w.Write(data); err != nil {
+		return nil, err
+	}
+	if err := w.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// OpenSealed decrypts what SealFor made, with a recovery key (AGE-SECRET-KEY-1...).
+func OpenSealed(data []byte, key string) ([]byte, error) {
+	id, err := age.ParseX25519Identity(strings.TrimSpace(key))
+	if err != nil {
+		return nil, fmt.Errorf("recovery key: %w", err)
+	}
+	r, err := age.Decrypt(bytes.NewReader(data), id)
+	if err != nil {
+		return nil, ErrBadPassphrase
+	}
+	return io.ReadAll(io.LimitReader(r, 1<<20))
+}
+
+// AddEntry copies one entry (as read from another backup file) unchanged.
+func (w *Writer) AddEntry(hdr *tar.Header, r io.Reader) error {
+	h := *hdr
+	h.Format = tar.FormatPAX
+	if err := w.tw.WriteHeader(&h); err != nil {
+		return err
+	}
+	n, err := io.CopyBuffer(w.tw, r, make([]byte, 1<<20))
+	w.raw.Add(n)
 	return err
 }

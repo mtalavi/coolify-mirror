@@ -15,6 +15,11 @@
 # E2E_MODE=offsite exercises a full backup via rclone/SFTP, retention and a
 # systemd schedule, then restores using only the recovery key on a fresh target.
 #
+# E2E_DATA=1 makes every backup a data backup (--data): records, secrets,
+# volumes and databases, and only the images that cannot be built or pulled
+# again. The target must then build the Git applications itself, at the same
+# commit, and still get the image of the application whose build fails there.
+#
 # Needs Docker on the host (privileged containers). KEEP=1 keeps the servers.
 set -euo pipefail
 V="${1:?Coolify version, e.g. 4.3.23}"
@@ -24,6 +29,8 @@ BIN="$(cd "$(dirname "${2:?coolify-mirror binary}")" && pwd)/$(basename "$2")"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="${E2E_REPO:-https://github.com/mtalavi/coolify-mirror}"
 BRANCH="${E2E_BRANCH:-main}"
+DATA=""
+[ "${E2E_DATA:-0}" = 1 ] && DATA="--data"
 NET=cm-e2e
 SRC=cm-e2e-src
 DST=cm-e2e-dst
@@ -59,6 +66,20 @@ else
   cleanup
 fi
 
+# Docker inside the test servers needs the cpu cgroup controller for
+# containers with a CPU weight (Coolify sets one). `docker exec` puts its
+# processes into the server's root cgroup; when one is there at the moment
+# systemd enables the controllers (right after boot), the kernel refuses
+# (EBUSY) and none get enabled. So move whatever sits in the root cgroup into
+# init.scope and enable them here; without them the host is unfit.
+cgroup_fix() {
+  on "$1" 'cd /sys/fs/cgroup && for p in $(cat cgroup.procs); do echo "$p" >init.scope/cgroup.procs 2>/dev/null; done; echo "+cpu +io +memory +pids" >cgroup.subtree_control 2>/dev/null; true'
+}
+cgroup_ok() {
+  cgroup_fix "$1"
+  on "$1" 'grep -qw cpu /sys/fs/cgroup/cgroup.subtree_control' || setup_fail "no cpu cgroup controller on $1 (enabled: $(on "$1" 'cat /sys/fs/cgroup/cgroup.subtree_control' 2>&1))"
+}
+
 if [ "$SKIP_INSTALL" = 0 ]; then
 log "build the server image"
 docker build -q -t cm-e2e-host "$HERE" >/dev/null
@@ -81,19 +102,6 @@ install() {
     sleep 5
   done
   echo "Coolify did not come up on $1"; tail -40 "/tmp/$1-install.log"; return 1
-}
-# Docker inside the test servers needs the cpu cgroup controller for
-# containers with a CPU weight (Coolify sets one). `docker exec` puts its
-# processes into the server's root cgroup; when one is there at the moment
-# systemd enables the controllers (right after boot), the kernel refuses
-# (EBUSY) and none get enabled. So move whatever sits in the root cgroup into
-# init.scope and enable them here; without them the host is unfit.
-cgroup_fix() {
-  on "$1" 'cd /sys/fs/cgroup && for p in $(cat cgroup.procs); do echo "$p" >init.scope/cgroup.procs 2>/dev/null; done; echo "+cpu +io +memory +pids" >cgroup.subtree_control 2>/dev/null; true'
-}
-cgroup_ok() {
-  cgroup_fix "$1"
-  on "$1" 'grep -qw cpu /sys/fs/cgroup/cgroup.subtree_control' || setup_fail "no cpu cgroup controller on $1 (enabled: $(on "$1" 'cat /sys/fs/cgroup/cgroup.subtree_control' 2>&1))"
 }
 install "$SRC" & p1=$!
 install "$DST" & p2=$!
@@ -204,6 +212,19 @@ if [ "$MODE" != selective ]; then
   echo "source panel http://panel-src.e2e.test, target panel https://panel-dst.e2e.test (target IP $DST_IP)"
 fi
 
+# A data backup says what it kept and what it left out. The raw compose app
+# is built by a custom command, so its image must be the one kept.
+data_check() { # file on the source with the backup's output
+  [ -n "$DATA" ] || return 0
+  local out
+  out=$(on "$SRC" "cat $1")
+  if echo "$out" | grep -q 'cannot reach Docker Hub'; then setup_fail "the source cannot reach Docker Hub, so the data backup kept every image"; fi
+  echo "$out" | grep -E '^ *Images: ' || { echo "$out" | tail -20; echo "BAD: the data backup does not say which images it kept"; exit 1; }
+  echo "$out" | grep -E '^ *Images: ' | grep -qE '[1-9][0-9]* left out' || { echo "BAD: the data backup left no image out"; exit 1; }
+  echo "$out" | grep -E '^ *Images: ' | grep -qE '^ *Images: [1-9]' || { echo "BAD: the data backup kept no image (the raw compose app cannot be built on the target)"; exit 1; }
+  echo "ok  data backup: only the images that cannot be built or pulled again"
+}
+
 PHASE=tool
 log "back up and share on the source"
 docker cp "$BIN" "$SRC:/usr/local/bin/coolify-mirror"
@@ -211,7 +232,7 @@ docker cp "$BIN" "$DST:/usr/local/bin/coolify-mirror"
 if [ "$MODE" != offsite ]; then
 WHAT="--all"
 [ "$MODE" = full ] && WHAT="--full"
-on "$SRC" "COOLIFY_MIRROR_COMPAT_URL=off nohup coolify-mirror backup $WHAT --serve --mode direct --host $SRC >/root/share.out 2>&1 &"
+on "$SRC" "COOLIFY_MIRROR_COMPAT_URL=off nohup coolify-mirror backup $WHAT $DATA --serve --mode direct --host $SRC >/root/share.out 2>&1 &"
 for i in $(seq 1 120); do
   CODE=$(on "$SRC" "sed -n 's/^  Share code: \([^ ]*\).*/\1/p' /root/share.out" || true)
   [ -n "$CODE" ] && break
@@ -221,6 +242,7 @@ done
 [ -n "$CODE" ] || { on "$SRC" 'cat /root/share.out'; echo "no share code"; exit 1; }
 on "$SRC" 'grep -E "^  ! " /root/share.out' || true
 echo "share code ready (secret omitted)"
+data_check /root/share.out
 
 # Every backup carries Coolify's own Server Transfer bundle; losing it means
 # Coolify changed its exporter (as 4.5.0 did) and the tool must follow.
@@ -260,9 +282,10 @@ else
   [ -n "$KEY" ] || { echo "BAD: no recovery key"; exit 1; }
   echo "recovery key created (public half kept on the source)"
   for n in 1 2; do
-    on "$SRC" "COOLIFY_MIRROR_COMPAT_URL=off coolify-mirror backup --full --to store:backups --keep-remote 1 --keep-local 0" >/tmp/cm-e2e-off.log 2>&1 \
+    on "$SRC" "COOLIFY_MIRROR_COMPAT_URL=off coolify-mirror backup --full $DATA --to store:backups --keep-remote 1 --keep-local 0 >/root/off.out 2>&1; rc=\$?; cat /root/off.out; exit \$rc" >/tmp/cm-e2e-off.log 2>&1 \
       || { tail -30 /tmp/cm-e2e-off.log; echo "BAD: off-site backup $n failed"; exit 1; }
     grep -E '^(Backup ready|Uploaded|Older|Removed)' /tmp/cm-e2e-off.log || true
+    data_check /root/off.out
   done
   got=$(on "$STORE" 'ls /root/backups')
   [ "$(echo "$got" | grep -c '\.cmb$')" = 1 ] && echo "ok  one backup kept at the destination: $got" || { echo "BAD destination holds: $got"; exit 1; }
@@ -279,7 +302,7 @@ else
   if [ "$rc" != 0 ] && echo "$out" | grep -q 'rclone has no remote'; then echo "ok  unknown destination refused"; else echo "$out" | tail -5; echo "BAD: unknown destination (exit $rc)"; exit 1; fi
 
   log "scheduled backup (systemd timer), run now"
-  on "$SRC" 'coolify-mirror schedule add --name e2e --at 04:00 --full --to store:backups --keep-remote 1'
+  on "$SRC" "coolify-mirror schedule add --name e2e --at 04:00 --full $DATA --to store:backups --keep-remote 1"
   on "$SRC" 'coolify-mirror schedule run e2e'
   st=""
   for i in $(seq 1 120); do
@@ -295,6 +318,98 @@ else
   on "$SRC" 'coolify-mirror schedule list'
   CODE="store:backups"
   RESTORE_EXTRA="--recovery-key $KEY"
+  if [ "${E2E_INCR:-0}" = 1 ]; then
+    # Incremental: a repository at the destination. The first backup uploads
+    # everything, the next ones only what changed; the target restores the
+    # newest snapshot with nothing but the recovery key.
+    log "incremental repository: only what changed is uploaded"
+    incr() { # label
+      on "$SRC" "COOLIFY_MIRROR_COMPAT_URL=off coolify-mirror backup --full $DATA --incremental --to store:repo >/root/incr.out 2>&1; rc=\$?; cat /root/incr.out; exit \$rc" >/tmp/cm-e2e-incr.log 2>&1 \
+        || { tail -40 /tmp/cm-e2e-incr.log; echo "BAD: incremental backup $1 failed"; exit 1; }
+      grep -E '^(Backup complete|  read|Older)' /tmp/cm-e2e-incr.log || true
+      data_check /root/incr.out
+    }
+    incr 1
+    size1=$(on "$STORE" 'du -sb /root/repo | cut -f1')
+    IMARK="incr-$(date +%s)-$RANDOM"
+    on "$SRC" "docker exec \$(docker ps -q --filter name=^worker-$COMPOSE) sh -c 'echo $IMARK > /data/incr.txt'"
+    incr 2
+    size2=$(on "$STORE" 'du -sb /root/repo | cut -f1')
+    grow=$((size2 - size1))
+    echo "repository: $size1 bytes after the first backup, +$grow bytes for the second"
+    [ "$grow" -ge 0 ] && [ $((grow * 5)) -lt "$size1" ] && echo "ok  the second backup uploaded only the changes" || { echo "BAD: the second backup grew the repository by $grow of $size1 bytes"; exit 1; }
+    on "$STORE" 'ls /root/repo' | grep -q '\.cmrepo\.key$' && echo "ok  the repository key lies there, encrypted to the recovery key" || { echo "BAD: no repository key at the destination"; exit 1; }
+
+    log "incremental schedule (every 15 minutes), run now"
+    on "$SRC" "coolify-mirror schedule add --name e2e-incr --every 15min --full $DATA --incremental --to store:repo"
+    on "$SRC" 'systemctl cat coolify-mirror-e2e-incr.timer' | grep -q 'OnCalendar=\*:0/15:00' && echo "ok  timer every 15 minutes" || { echo "BAD: timer"; exit 1; }
+    on "$SRC" 'coolify-mirror schedule run e2e-incr'
+    st=""
+    for i in $(seq 1 120); do
+      st=$(on "$SRC" 'cat /data/coolify-mirror/schedules/e2e-incr.json 2>/dev/null' || true)
+      echo "$st" | grep -q '"ok": true' && break
+      echo "$st" | grep -q '"ok": false' && break
+      sleep 5
+    done
+    if echo "$st" | grep -q '"ok": true'; then echo "ok  scheduled incremental backup ran"; else
+      echo "$st"; on "$SRC" 'journalctl -u coolify-mirror-e2e-incr --no-pager | tail -25' || true
+      echo "BAD: the scheduled incremental backup did not finish"; exit 1
+    fi
+    on "$SRC" 'systemctl disable --now coolify-mirror-e2e-incr.timer' >/dev/null 2>&1 || true
+    on "$SRC" 'coolify-mirror snapshots store:repo --check' | tee /tmp/cm-e2e-snaps.log
+    [ "$(grep -cE '^  [0-9a-f]{8}  ' /tmp/cm-e2e-snaps.log)" = 3 ] && echo "ok  three snapshots listed on the source" || { echo "BAD: snapshots on the source"; exit 1; }
+    grep -q 'The repository is sound' /tmp/cm-e2e-snaps.log && echo "ok  repository check passed" || { echo "BAD: repository check"; exit 1; }
+    # The target has only the recovery key.
+    n=$(on "$DST" "coolify-mirror snapshots store:repo --recovery-key $KEY" | grep -cE '^  [0-9a-f]{8}  ' || true)
+    [ "$n" = 3 ] && echo "ok  the target opens the repository with the recovery key" || { echo "BAD: the target lists $n snapshot(s)"; exit 1; }
+    set +e
+    out=$(on "$DST" 'coolify-mirror snapshots store:repo --recovery-key AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ' 2>&1); rc=$?
+    set -e
+    [ "$rc" != 0 ] && echo "ok  a wrong recovery key is refused" || { echo "$out"; echo "BAD: a wrong recovery key opened the repository"; exit 1; }
+    CODE="store:repo"
+  fi
+  if [ "${E2E_LIVE:-0}" = 1 ]; then
+    # Live: a service uploads what changed every few seconds, the PostgreSQL
+    # database is followed by its change log. A change made on the source
+    # must be at the destination within moments, without any backup command;
+    # the target restores it with nothing but the recovery key.
+    log "live backup: what changes reaches the destination within seconds"
+    on "$SRC" "COOLIFY_MIRROR_COMPAT_URL=off coolify-mirror live add --name e2e --full $DATA --to store:live --wal all --interval 5s" | tee /tmp/cm-e2e-live.log \
+      || { on "$SRC" 'journalctl -u coolify-mirror-live-e2e --no-pager | tail -40' || true; echo "BAD: the live backup did not start"; exit 1; }
+    grep -q 'raised to 15s' /tmp/cm-e2e-live.log && echo "ok  an interval below the floor of the destination is raised (15s for SFTP)" || { echo "BAD: the interval floor"; exit 1; }
+    grep -q '^First run done' /tmp/cm-e2e-live.log && echo "ok  first live run uploaded everything" || { echo "BAD: no first run"; exit 1; }
+    livesnap() { on "$SRC" 'cat /data/coolify-mirror/live-status/e2e.json' | sed -n 's/.*"snapshot": "\([0-9a-f]*\)".*/\1/p'; }
+    liveruns() { on "$SRC" 'cat /data/coolify-mirror/live-status/e2e.json' | sed -n 's/.*"runs": \([0-9]*\).*/\1/p'; }
+    on "$SRC" 'coolify-mirror live status' | tee /tmp/cm-e2e-live-status.log
+    grep -q "followed by their change log" /tmp/cm-e2e-live-status.log && echo "ok  PostgreSQL is followed by its change log" || { on "$SRC" 'journalctl -u coolify-mirror-live-e2e --no-pager | tail -40' || true; echo "BAD: the change log is not followed"; exit 1; }
+    on "$SRC" "docker ps --format '{{.Names}}' | grep -q '^cm-wal-'" && echo "ok  log receiver runs next to the database" || { echo "BAD: no log receiver"; exit 1; }
+    # No replication slot, no changed setting: the database is left as it is.
+    slots=$(on "$SRC" "docker exec $PG psql -U e2e -d e2e -Atc 'select count(*) from pg_replication_slots'")
+    [ "$slots" = 0 ] && echo "ok  no replication slot on the database" || { echo "BAD: $slots replication slot(s)"; exit 1; }
+
+    LMARK="live-$(date +%s)-$RANDOM"
+    r0=$(liveruns)
+    t0=$(date +%s)
+    on "$SRC" "docker exec $PG psql -U e2e -d e2e -v ON_ERROR_STOP=1 -c \"create table live_t(v text); insert into live_t values('$LMARK')\"" >/dev/null
+    on "$SRC" "docker exec \$(docker ps -q --filter name=^worker-$COMPOSE) sh -c 'echo $LMARK > /data/live.txt'"
+    # Two more finished runs: the first may have started before the change.
+    for i in $(seq 1 120); do
+      r=$(liveruns); [ -n "$r" ] && [ "$r" -ge $((r0 + 2)) ] && break
+      sleep 1
+    done
+    t1=$(date +%s)
+    [ "$r" -ge $((r0 + 2)) ] || { on "$SRC" 'coolify-mirror live status; journalctl -u coolify-mirror-live-e2e --no-pager | tail -40' || true; echo "BAD: the live backup did not run again"; exit 1; }
+    echo "ok  the change was at the destination within $((t1 - t0)) s (two live runs)"
+    LSNAP=$(livesnap)
+    # The server dies here: the service is killed, nothing is flushed.
+    on "$SRC" 'systemctl kill -s KILL coolify-mirror-live-e2e.service; systemctl disable --now coolify-mirror-live-e2e.service' >/dev/null 2>&1 || true
+    on "$SRC" "docker exec $PG psql -U e2e -d e2e -c \"insert into live_t values('after-the-end')\"" >/dev/null
+    on "$SRC" 'coolify-mirror live status' || true
+    n=$(on "$DST" "coolify-mirror snapshots store:live --recovery-key $KEY" | grep -cE '^  [0-9a-f]{8}  ' || true)
+    # The first run, and at least one with the change: a run that finds nothing new makes none.
+    [ "$n" -ge 2 ] && echo "ok  $n live snapshots at the destination, newest $LSNAP" || { echo "BAD: $n live snapshot(s)"; exit 1; }
+    CODE="store:live"
+  fi
 fi
 log "restore on the target"
 cgroup_ok "$DST"
@@ -348,6 +463,24 @@ got=$(on "$DST" "docker exec \$(docker ps -q --filter name=^web-$COMPOSE) printe
 [ "$got" = e2e-secret-token-42 ] && echo "ok  compose app secret" || { echo "BAD compose secret: $got"; fail=1; }
 got=$(on "$DST" "curl -fsS --resolve web.e2e.test:80:127.0.0.1 http://web.e2e.test/" || true)
 echo "$got" | grep -q "marker=$CMARK" && echo "ok  compose app volume data through the proxy" || { echo "BAD compose app: '$got'"; fail=1; }
+if [ "${E2E_LIVE:-0}" = 1 ] && [ "$MODE" = offsite ]; then
+  got=$(on "$DST" "docker exec $PG psql -U e2e -d e2e -At -c 'select string_agg(v, chr(44) order by v) from live_t'" 2>&1 || true)
+  [ "$got" = "$LMARK" ] && echo "ok  the row written seconds before the end is in the restored database (and nothing later)" || { echo "BAD live row: '$got' (want $LMARK)"; fail=1; }
+  got=$(on "$DST" "docker exec \$(docker ps -q --filter name=^worker-$COMPOSE) cat /data/live.txt" 2>&1 || true)
+  [ "$got" = "$LMARK" ] && echo "ok  the file written seconds before the end is on the target" || { echo "BAD live file: '$got' (want $LMARK)"; fail=1; }
+  on "$DST" "docker logs $PG 2>&1 | grep -E 'redo done|database system was interrupted|starting backup recovery|consistent recovery state' | tail -4" || true
+fi
+if [ "${E2E_INCR:-0}" = 1 ] && [ "$MODE" = offsite ]; then
+  got=$(on "$DST" "docker exec \$(docker ps -q --filter name=^worker-$COMPOSE) cat /data/incr.txt" 2>&1 || true)
+  [ "$got" = "$IMARK" ] && echo "ok  the change made between two incremental backups is on the target" || { echo "BAD incremental change: '$got' (want $IMARK)"; fail=1; }
+fi
+if [ -n "$DATA" ]; then
+  # Its images were left out: Coolify itself built it here, from Git, at the commit the source ran.
+  got=$(on "$DST" "docker exec coolify-db psql -U coolify -d coolify -Atc \"select q.status || ' ' || q.commit || ' ' || (q.logs like '%Started by coolify-mirror from the restored images%')::text from application_deployment_queues q join applications a on a.id::text = q.application_id::text where a.uuid = '$COMPOSE' order by q.id desc limit 1\"" || true)
+  want=$(on "$SRC" "docker exec coolify-db psql -U coolify -d coolify -Atc \"select q.commit from application_deployment_queues q join applications a on a.id::text = q.application_id::text where a.uuid = '$COMPOSE' and q.status = 'finished' order by q.id desc limit 1\"" || true)
+  [ -n "$want" ] && [ "$got" = "finished $want false" ] && echo "ok  compose app built from Git by Coolify on the target, at the source's commit ($want)" ||
+    { echo "BAD compose app deployment on the target: '$got' (source commit '$want')"; fail=1; }
+fi
 got=$(on "$DST" "docker exec coolify-db psql -U coolify -d coolify -Atc \"select q.logs from application_deployment_queues q join applications a on a.id::text = q.application_id::text where a.uuid = '$RAW' order by q.id desc limit 1\"" || true)
 echo "$got" | grep -q 'Started by coolify-mirror from the restored images' && echo "ok  raw compose app started from the restored images (its build would fail here)" ||
   { echo "BAD raw compose app was not started from the restored images: $(echo "$got" | tail -c 400)"; fail=1; }
