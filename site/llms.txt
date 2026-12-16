@@ -2,7 +2,7 @@
 
 > Coolify Mirror (coolify-mirror) is a free, open-source (MIT) command-line tool for backup, live backup and migration of Coolify. It migrates Coolify apps between servers: it backs up one app, one or more projects, or a whole Coolify server, and restores it on another Coolify with one pasted command. Apps, databases, volumes, environment variables, secrets, domains, images and proxy settings arrive running and verified. Works with Coolify v4.3, v4.4, v4.5, v4.6 and v4.7 (both servers on the same version), on Linux amd64 and arm64. Not affiliated with Coolify or coolLabs.
 
-Current version: 1.10.7. Tested with Coolify 4.3.23, 4.3.24, 4.4.2, 4.4.6, 4.4.7, 4.5.0, 4.5.1, 4.5.3, 4.6.0, 4.7.0, 4.7.3, 4.7.5, 4.7.6, 4.7.7, 4.7.8, 4.7.9 and 4.7.10; every new Coolify release is tested automatically every day.
+Current version: 1.11.1. Tested with Coolify 4.3.23, 4.3.24, 4.4.2, 4.4.6, 4.4.7, 4.5.0, 4.5.1, 4.5.3, 4.6.0, 4.7.0, 4.7.3, 4.7.5, 4.7.6, 4.7.7, 4.7.8, 4.7.9, 4.7.10 and 4.7.11; every new Coolify release is tested automatically every day.
 
 ## How to migrate Coolify to a new server
 
@@ -80,6 +80,14 @@ Coolify 4.7.7 to 4.7.10 (2026-11-25 to 2026-11-28) add compose include files (Co
 ## Coolify 4.7.6 validation
 
 Coolify 4.7.6 (2026-11-19) only updates the panel image: PHP, nginx and a PHP-FPM listener bound to loopback, with no database or application change. Mirror 1.10.4 passed the real selective and full off-site restore lab on fresh 4.7.6 installs unchanged; no new release was needed.
+
+## Mirror 1.11.1
+
+Mirror 1.11.1 (2026-12-16): Coolify 4.7.11 (2026-12-14) also checks the address of every backup storage (S3, SFTP) when it validates a backup, so one storage on a private address, such as a MinIO on the local network, or one whose host name does not resolve, stopped the whole restore. The restore now goes on and names the storage in a warning with what to do; Coolify itself refuses to connect to it until the address is allowed in its settings. Every other objection of Coolify still stops a restore. Built with Go 1.26.12, which fixes three security issues in its HTTP library.
+
+## Mirror 1.11.0
+
+Mirror 1.11.0 (2026-12-09): Data backup (--data) stores only what cannot be downloaded again, incremental backup (--incremental) uploads only what changed, and live backup (live add) follows every change within seconds or minutes without pausing a container. PostgreSQL can be followed by its write-ahead log (--wal). Restores work from any snapshot with the recovery key.
 
 ## Mirror 1.10.7
 

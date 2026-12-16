@@ -87,7 +87,14 @@ func checkBundle(ctx context.Context, in *coolify.Instance, f *Fetched) (blocker
 		return nil, nil
 	}
 	if !res.Valid {
-		return []string{"Coolify rejects the backup's transfer bundle: " + strings.Join(res.Errors, "; ")}, res.Warnings
+		blocking, private, unresolved := splitBundleErrors(res.Errors, f.Bundle)
+		if f.Export == nil { // a selective restore lists private addresses itself (dbx.InternalHostWarnings)
+			res.Warnings = append(res.Warnings, private...)
+		}
+		res.Warnings = append(res.Warnings, unresolved...)
+		if len(blocking) > 0 || len(res.Errors) == 0 {
+			return []string{"Coolify rejects the backup's transfer bundle: " + strings.Join(blocking, "; ")}, res.Warnings
+		}
 	}
 	want := map[string]bool{}
 	for _, r := range f.Manifest.Resources {
