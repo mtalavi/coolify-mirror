@@ -135,7 +135,22 @@ func detectDump(ctx context.Context, id, owner string) (*DumpEntry, string) {
 	return nil, fmt.Sprintf("%s (%s) keeps its data outside a named volume; its files are copied instead of a %s dump", ci.Name, engine, engine)
 }
 
-const pgDumpCmd = `pg_dumpall -U "${POSTGRES_USER:-postgres}" --quote-all-identifiers`
+// Every client this tool runs inside a database container talks to the
+// server of that container, over its local socket. Stacks that give the
+// database the same environment block as the app set the client's host
+// variables there too: Plane puts PGHOST=plane-db on its PostgreSQL, so
+// pg_dumpall went over TCP to the service name, where the server asks for a
+// password, and on restore the network-less load container could not even
+// resolve the name. A host in these variables could also be another server
+// altogether. The official PostgreSQL entrypoint clears the same two
+// variables for its own psql; the MySQL and MariaDB clients read
+// MYSQL_HOST (MariaDB also MARIADB_HOST) the same way.
+const (
+	pgLocal    = `unset PGHOST PGHOSTADDR; `
+	mysqlLocal = `unset MYSQL_HOST MARIADB_HOST; `
+)
+
+const pgDumpCmd = pgLocal + `pg_dumpall -U "${POSTGRES_USER:-postgres}" --quote-all-identifiers`
 
 // mysqlAccountsMarker starts the part of a MySQL dump that re-creates the
 // accounts and their grants. mysqldump never writes a raw newline inside a
@@ -150,7 +165,7 @@ const mysqlAccountsMarker = "-- coolify-mirror: accounts"
 // creates from its environment) get the source's password and grants.
 // The MariaDB image's own healthcheck account is left alone: its password
 // is generated on each server and kept in the data folder.
-const mysqlDumpCmd = `set -e
+const mysqlDumpCmd = mysqlLocal + `set -e
 P="${MARIADB_ROOT_PASSWORD:-$MYSQL_ROOT_PASSWORD}"
 C=$(command -v mariadb || command -v mysql); D=$(command -v mariadb-dump || command -v mysqldump)
 DBS=$(MYSQL_PWD="$P" $C -uroot -N -B -r -e "SELECT schema_name FROM information_schema.schemata WHERE schema_name NOT IN ('mysql','information_schema','performance_schema','sys')")
@@ -249,6 +264,16 @@ type pendingDump struct {
 	file string
 }
 
+// Commands run in the temporary container a dump is loaded into: whether
+// the freshly initialised server is ready, and the clients that load the
+// dump (mysqlClient is completed with the client's arguments).
+const (
+	pgReadyCmd    = pgLocal + `pg_isready -h 127.0.0.1 -U "${POSTGRES_USER:-postgres}" >/dev/null 2>&1`
+	mysqlReadyCmd = mysqlLocal + `P="${MARIADB_ROOT_PASSWORD:-$MYSQL_ROOT_PASSWORD}"; A=$(command -v mariadb-admin || command -v mysqladmin); MYSQL_PWD="$P" $A -uroot -h 127.0.0.1 --protocol=tcp ping >/dev/null 2>&1`
+	pgLoadCmd     = pgLocal + `psql -X -q -U "${POSTGRES_USER:-postgres}" -d postgres -v ON_ERROR_STOP=0 -f - 2>&1 >/dev/null`
+	mysqlClient   = mysqlLocal + `P="${MARIADB_ROOT_PASSWORD:-$MYSQL_ROOT_PASSWORD}"; C=$(command -v mariadb || command -v mysql); MYSQL_PWD="$P" `
+)
+
 // loadDump initialises the (empty) data volume with a temporary container of
 // the same image and environment, loads the dump and stops it cleanly.
 // rename maps source names to target names (copy mode).
@@ -281,9 +306,9 @@ func loadDump(ctx context.Context, d pendingDump, rename func(string) string, st
 		_, _ = run.Output(cctx, "docker", "rm", "-f", name)
 	}()
 
-	ready := `pg_isready -h 127.0.0.1 -U "${POSTGRES_USER:-postgres}" >/dev/null 2>&1`
+	ready := pgReadyCmd
 	if d.Engine == EngineMySQL {
-		ready = `P="${MARIADB_ROOT_PASSWORD:-$MYSQL_ROOT_PASSWORD}"; A=$(command -v mariadb-admin || command -v mysqladmin); MYSQL_PWD="$P" $A -uroot -h 127.0.0.1 --protocol=tcp ping >/dev/null 2>&1`
+		ready = mysqlReadyCmd
 	}
 	st.SetDetail("initialising the empty database")
 	deadline := time.Now().Add(5 * time.Minute)
@@ -309,19 +334,18 @@ func loadDump(ctx context.Context, d pendingDump, rename func(string) string, st
 	st.SetDetail("loading the dump")
 	in := io.TeeReader(f, advanceWriter(st.Advance))
 	if d.Engine == EngineMySQL {
-		const client = `P="${MARIADB_ROOT_PASSWORD:-$MYSQL_ROOT_PASSWORD}"; C=$(command -v mariadb || command -v mysql); MYSQL_PWD="$P" `
 		off, accounts := markerOffset(d.file, mysqlAccountsMarker)
 		data := in
 		if accounts {
 			data = io.TeeReader(io.LimitReader(f, off), advanceWriter(st.Advance))
 		}
-		if _, err = run.Do(ctx, run.Spec{Name: "docker", Args: []string{"exec", "-i", name, "sh", "-c", client + `exec $C -uroot`}, Stdin: data}); err != nil || !accounts {
+		if _, err = run.Do(ctx, run.Spec{Name: "docker", Args: []string{"exec", "-i", name, "sh", "-c", mysqlClient + `exec $C -uroot`}, Stdin: data}); err != nil || !accounts {
 			return err
 		}
 		// Accounts: one that cannot be re-created (a role this server
 		// version does not know, say) must not undo the loaded data.
 		st.SetDetail("re-creating database accounts")
-		out, aerr := run.Do(ctx, run.Spec{Name: "docker", Args: []string{"exec", "-i", name, "sh", "-c", client + `$C -uroot --force 2>&1 >/dev/null`}, Stdin: in})
+		out, aerr := run.Do(ctx, run.Spec{Name: "docker", Args: []string{"exec", "-i", name, "sh", "-c", mysqlClient + `$C -uroot --force 2>&1 >/dev/null`}, Stdin: in})
 		var bad []string
 		for _, line := range strings.Split(string(out), "\n") {
 			if strings.Contains(line, "ERROR") {
@@ -342,8 +366,7 @@ func loadDump(ctx context.Context, d pendingDump, rename func(string) string, st
 	// pg_dumpall re-creates the roles and databases the image just created
 	// from the same environment: those "already exists" errors are expected,
 	// anything else fails the restore.
-	out, err := run.Do(ctx, run.Spec{Name: "docker", Args: []string{"exec", "-i", name, "sh", "-c",
-		`psql -X -q -U "${POSTGRES_USER:-postgres}" -d postgres -v ON_ERROR_STOP=0 -f - 2>&1 >/dev/null`}, Stdin: in})
+	out, err := run.Do(ctx, run.Spec{Name: "docker", Args: []string{"exec", "-i", name, "sh", "-c", pgLoadCmd}, Stdin: in})
 	if err != nil {
 		return err
 	}

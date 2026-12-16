@@ -77,12 +77,17 @@ func stageDirOf(job *RepoJob) string {
 	return StageDir
 }
 
+const (
+	pgStateCmd    = pgLocal + `psql -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-${POSTGRES_USER:-postgres}}" -Atc "select pg_current_wal_insert_lsn()" 2>/dev/null || psql -U "${POSTGRES_USER:-postgres}" -d postgres -Atc "select pg_current_wal_insert_lsn()"`
+	mysqlStateCmd = mysqlLocal + `P="${MARIADB_ROOT_PASSWORD:-$MYSQL_ROOT_PASSWORD}"; C=$(command -v mariadb || command -v mysql); MYSQL_PWD="$P" $C -uroot -N -B -e "SHOW GLOBAL STATUS WHERE Variable_name IN ('Innodb_os_log_written','Innodb_lsn_current','Innodb_redo_log_current_lsn')"`
+)
+
 // dumpState is a cheap fingerprint of a database's write position: while it
 // stays the same, the last dump is still current.
 func dumpState(ctx context.Context, d *DumpEntry) string {
-	cmd := `psql -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-${POSTGRES_USER:-postgres}}" -Atc "select pg_current_wal_insert_lsn()" 2>/dev/null || psql -U "${POSTGRES_USER:-postgres}" -d postgres -Atc "select pg_current_wal_insert_lsn()"`
+	cmd := pgStateCmd
 	if d.Engine == EngineMySQL {
-		cmd = `P="${MARIADB_ROOT_PASSWORD:-$MYSQL_ROOT_PASSWORD}"; C=$(command -v mariadb || command -v mysql); MYSQL_PWD="$P" $C -uroot -N -B -e "SHOW GLOBAL STATUS WHERE Variable_name IN ('Innodb_os_log_written','Innodb_lsn_current','Innodb_redo_log_current_lsn')"`
+		cmd = mysqlStateCmd
 	}
 	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
