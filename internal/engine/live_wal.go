@@ -230,12 +230,14 @@ func (w *WALCover) ensureHelper(ctx context.Context, t *pgTarget) (rebase bool, 
 	}
 }
 
+// pgQueryCmd runs the query in $CM_SQL with the database's own client.
+const pgQueryCmd = pgLocal + `psql -U "${POSTGRES_USER:-postgres}" -d postgres -Atc "$CM_SQL" 2>/dev/null || psql -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-${POSTGRES_USER:-postgres}}" -Atc "$CM_SQL"`
+
 // pgQuery runs one query in a PostgreSQL container and returns its answer.
 func pgQuery(ctx context.Context, container, sql string) (string, error) {
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	out, err := run.Text(cctx, "docker", "exec", "-e", "CM_SQL="+sql, container, "sh", "-c",
-		`psql -U "${POSTGRES_USER:-postgres}" -d postgres -Atc "$CM_SQL" 2>/dev/null || psql -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-${POSTGRES_USER:-postgres}}" -Atc "$CM_SQL"`)
+	out, err := run.Text(cctx, "docker", "exec", "-e", "CM_SQL="+sql, container, "sh", "-c", pgQueryCmd)
 	return strings.TrimSpace(out), err
 }
 

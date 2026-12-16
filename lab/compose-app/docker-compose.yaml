@@ -4,6 +4,9 @@ services:
     environment:
       POSTGRES_PASSWORD: ${DB_PASSWORD}
       POSTGRES_DB: app
+      # As in Coolify's Plane template: the client host points at the service
+      # name, so a dump or load that follows it goes over TCP (issue #58).
+      PGHOST: db
     volumes:
       - dbdata:/var/lib/postgresql/data
     healthcheck:
