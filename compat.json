@@ -105,6 +105,12 @@
       "status": "ok",
       "tool": "1.11.2",
       "date": "2026-12-18"
+    },
+    "4.7.13": {
+      "status": "fail",
+      "tool": "1.11.2",
+      "date": "2026-12-19",
+      "detail": " Until then, e.g. shop.raw-new.e2e.test does not open. Everything else is not affected. ok selective restore did not copy source API access BAD raw compose app on shop.raw-new.e2e.test: 'app=lab-raw "
     }
   }
 }
