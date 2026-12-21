@@ -132,7 +132,7 @@ done
 docker cp "$HERE/e2e_seed.sh" "$SRC:/root/e2e_seed.sh"
 seed=$(on "$SRC" "bash /root/e2e_seed.sh '$TOKEN' '$REPO' '$BRANCH'") || setup_fail "the source could not be seeded"
 INFLUX="" SVC=""
-eval "$(echo "$seed" | grep -E '^(COMPOSE|RAW|PG|MY|WEB|INFLUX|SVC)=')"
+eval "$(grep -E '^(COMPOSE|RAW|PG|MY|WEB|INFLUX|SVC)=' <<<"$seed")"
 echo "compose=$COMPOSE raw=$RAW pg=$PG mariadb=$MY web=$WEB${INFLUX:+ influxdb=$INFLUX}${SVC:+ service=$SVC}"
 
 log "wait until everything runs on the source"
@@ -144,17 +144,17 @@ for i in $(seq 1 180); do
 done
 for i in $(seq 1 180); do
   up=$(on "$SRC" "docker ps --format '{{.Names}} {{.Status}}'" || true)
-  if echo "$up" | grep -q "^web-$COMPOSE.*healthy" && echo "$up" | grep -q "^$PG .*healthy" && echo "$up" | grep -q "^$WEB" &&
-    echo "$up" | grep -qE "^($RAW-web-1|web-$RAW)[^ ]* .*healthy" &&
-    { [ -z "$INFLUX" ] || echo "$up" | grep -q "^$INFLUX .*(healthy)"; } &&
-    { [ -z "$SVC" ] || echo "$up" | grep -q "^sleeper-$SVC .*Up"; }; then break; fi
+  if grep -q "^web-$COMPOSE.*healthy" <<<"$up" && grep -q "^$PG .*healthy" <<<"$up" && grep -q "^$WEB" <<<"$up" &&
+    grep -qE "^($RAW-web-1|web-$RAW)[^ ]* .*healthy" <<<"$up" &&
+    { [ -z "$INFLUX" ] || grep -q "^$INFLUX .*(healthy)" <<<"$up"; } &&
+    { [ -z "$SVC" ] || grep -q "^sleeper-$SVC .*Up" <<<"$up"; }; then break; fi
   [ "$i" = 180 ] && { echo "$up"; docker exec -i "$SRC" bash -s <"$HERE/e2e_diag.sh" 2>&1 | sed 's/^/diag| /' || true; setup_fail "source resources did not start"; }
   sleep 5
 done
 got=$(on "$SRC" "curl -fsS --resolve raw-old.e2e.test:80:127.0.0.1 http://raw-old.e2e.test/" || true)
-echo "$got" | grep -q 'app_url=http://raw-old.e2e.test' || setup_fail "the raw compose app does not answer on the source: '$got'"
+grep -q 'app_url=http://raw-old.e2e.test' <<<"$got" || setup_fail "the raw compose app does not answer on the source: '$got'"
 got=$(on "$SRC" "curl -fsS --resolve shop.raw-old.e2e.test:80:127.0.0.1 http://shop.raw-old.e2e.test/" || true)
-echo "$got" | grep -q 'app=lab-raw' || setup_fail "the raw compose app does not answer on a subdomain on the source: '$got'"
+grep -q 'app=lab-raw' <<<"$got" || setup_fail "the raw compose app does not answer on a subdomain on the source: '$got'"
 # From now on a build of the raw app fails, the way a build that needs the
 # source server (or a registry it cannot reach) fails on the target: the
 # restore must start it from the restored images, never through a build.
@@ -218,10 +218,10 @@ data_check() { # file on the source with the backup's output
   [ -n "$DATA" ] || return 0
   local out
   out=$(on "$SRC" "cat $1")
-  if echo "$out" | grep -q 'cannot reach Docker Hub'; then setup_fail "the source cannot reach Docker Hub, so the data backup kept every image"; fi
-  echo "$out" | grep -E '^ *Images: ' || { echo "$out" | tail -20; echo "BAD: the data backup does not say which images it kept"; exit 1; }
-  echo "$out" | grep -E '^ *Images: ' | grep -qE '[1-9][0-9]* left out' || { echo "BAD: the data backup left no image out"; exit 1; }
-  echo "$out" | grep -E '^ *Images: ' | grep -qE '^ *Images: [1-9]' || { echo "BAD: the data backup kept no image (the raw compose app cannot be built on the target)"; exit 1; }
+  if grep -q 'cannot reach Docker Hub' <<<"$out"; then setup_fail "the source cannot reach Docker Hub, so the data backup kept every image"; fi
+  grep -E '^ *Images: ' <<<"$out" || { echo "$out" | tail -20; echo "BAD: the data backup does not say which images it kept"; exit 1; }
+  grep -E '^ *Images: ' <<<"$out" | grep -qE '[1-9][0-9]* left out' || { echo "BAD: the data backup left no image out"; exit 1; }
+  grep -E '^ *Images: ' <<<"$out" | grep -qE '^ *Images: [1-9]' || { echo "BAD: the data backup kept no image (the raw compose app cannot be built on the target)"; exit 1; }
   echo "ok  data backup: only the images that cannot be built or pulled again"
 }
 
@@ -288,9 +288,9 @@ else
     data_check /root/off.out
   done
   got=$(on "$STORE" 'ls /root/backups')
-  [ "$(echo "$got" | grep -c '\.cmb$')" = 1 ] && echo "ok  one backup kept at the destination: $got" || { echo "BAD destination holds: $got"; exit 1; }
+  [ "$(grep -c '\.cmb$' <<<"$got")" = 1 ] && echo "ok  one backup kept at the destination: $got" || { echo "BAD destination holds: $got"; exit 1; }
   # The name writes a pre-release such as 4.8.0-rc.1 as 4.8.0.rc.1: "-" separates its parts.
-  echo "$got" | grep -qF "coolify${V//-/.}-" && echo "ok  the file name carries Coolify $V" || { echo "BAD name without the Coolify version: $got"; exit 1; }
+  grep -qF "coolify${V//-/.}-" <<<"$got" && echo "ok  the file name carries Coolify $V" || { echo "BAD name without the Coolify version: $got"; exit 1; }
   left=$(on "$SRC" 'ls /data/coolify-mirror/backups/ | grep -c "\.cmb$" || true')
   [ "$left" = 0 ] && echo "ok  nothing left on the source after the checked upload" || { echo "BAD $left backup(s) left on the source"; exit 1; }
 
@@ -299,7 +299,7 @@ else
   out=$(on "$SRC" 'COOLIFY_MIRROR_COMPAT_URL=off coolify-mirror backup --full --to nosuch:x' 2>&1)
   rc=$?
   set -e
-  if [ "$rc" != 0 ] && echo "$out" | grep -q 'rclone has no remote'; then echo "ok  unknown destination refused"; else echo "$out" | tail -5; echo "BAD: unknown destination (exit $rc)"; exit 1; fi
+  if [ "$rc" != 0 ] && grep -q 'rclone has no remote' <<<"$out"; then echo "ok  unknown destination refused"; else echo "$out" | tail -5; echo "BAD: unknown destination (exit $rc)"; exit 1; fi
 
   log "scheduled backup (systemd timer), run now"
   on "$SRC" "coolify-mirror schedule add --name e2e --at 04:00 --full $DATA --to store:backups --keep-remote 1"
@@ -307,11 +307,11 @@ else
   st=""
   for i in $(seq 1 120); do
     st=$(on "$SRC" 'cat /data/coolify-mirror/schedules/e2e.json 2>/dev/null' || true)
-    echo "$st" | grep -q '"ok": true' && break
-    echo "$st" | grep -q '"ok": false' && break
+    grep -q '"ok": true' <<<"$st" && break
+    grep -q '"ok": false' <<<"$st" && break
     sleep 5
   done
-  if echo "$st" | grep -q '"ok": true'; then echo "ok  scheduled backup ran, uploaded and checked"; else
+  if grep -q '"ok": true' <<<"$st"; then echo "ok  scheduled backup ran, uploaded and checked"; else
     echo "$st"; on "$SRC" 'journalctl -u coolify-mirror-e2e --no-pager | tail -25' || true
     echo "BAD: the scheduled backup did not finish"; exit 1
   fi
@@ -347,11 +347,11 @@ else
     st=""
     for i in $(seq 1 120); do
       st=$(on "$SRC" 'cat /data/coolify-mirror/schedules/e2e-incr.json 2>/dev/null' || true)
-      echo "$st" | grep -q '"ok": true' && break
-      echo "$st" | grep -q '"ok": false' && break
+      grep -q '"ok": true' <<<"$st" && break
+      grep -q '"ok": false' <<<"$st" && break
       sleep 5
     done
-    if echo "$st" | grep -q '"ok": true'; then echo "ok  scheduled incremental backup ran"; else
+    if grep -q '"ok": true' <<<"$st"; then echo "ok  scheduled incremental backup ran"; else
       echo "$st"; on "$SRC" 'journalctl -u coolify-mirror-e2e-incr --no-pager | tail -25' || true
       echo "BAD: the scheduled incremental backup did not finish"; exit 1
     fi
@@ -462,7 +462,7 @@ fi
 got=$(on "$DST" "docker exec \$(docker ps -q --filter name=^web-$COMPOSE) printenv SECRET_TOKEN" || true)
 [ "$got" = e2e-secret-token-42 ] && echo "ok  compose app secret" || { echo "BAD compose secret: $got"; fail=1; }
 got=$(on "$DST" "curl -fsS --resolve web.e2e.test:80:127.0.0.1 http://web.e2e.test/" || true)
-echo "$got" | grep -q "marker=$CMARK" && echo "ok  compose app volume data through the proxy" || { echo "BAD compose app: '$got'"; fail=1; }
+grep -q "marker=$CMARK" <<<"$got" && echo "ok  compose app volume data through the proxy" || { echo "BAD compose app: '$got'"; fail=1; }
 if [ "${E2E_LIVE:-0}" = 1 ] && [ "$MODE" = offsite ]; then
   got=$(on "$DST" "docker exec $PG psql -U e2e -d e2e -At -c 'select string_agg(v, chr(44) order by v) from live_t'" 2>&1 || true)
   [ "$got" = "$LMARK" ] && echo "ok  the row written seconds before the end is in the restored database (and nothing later)" || { echo "BAD live row: '$got' (want $LMARK)"; fail=1; }
@@ -482,10 +482,10 @@ if [ -n "$DATA" ]; then
     { echo "BAD compose app deployment on the target: '$got' (source commit '$want')"; fail=1; }
 fi
 got=$(on "$DST" "docker exec coolify-db psql -U coolify -d coolify -Atc \"select q.logs from application_deployment_queues q join applications a on a.id::text = q.application_id::text where a.uuid = '$RAW' order by q.id desc limit 1\"" || true)
-echo "$got" | grep -q 'Started by coolify-mirror from the restored images' && echo "ok  raw compose app started from the restored images (its build would fail here)" ||
+grep -q 'Started by coolify-mirror from the restored images' <<<"$got" && echo "ok  raw compose app started from the restored images (its build would fail here)" ||
   { echo "BAD raw compose app was not started from the restored images: $(echo "$got" | tail -c 400)"; fail=1; }
 got=$(on "$DST" "curl -fsS --resolve $RAW_HOST:80:127.0.0.1 http://$RAW_HOST/" || true)
-if echo "$got" | grep -qx "app_url=http://$RAW_HOST" && echo "$got" | grep -qx "cookie_domain=.$RAW_HOST"; then
+if grep -qx "app_url=http://$RAW_HOST" <<<"$got" && grep -qx "cookie_domain=.$RAW_HOST" <<<"$got"; then
   echo "ok  raw compose app answers on $RAW_HOST with its env file from the server"
 else echo "BAD raw compose app on $RAW_HOST: '$got'"; fail=1; fi
 if [ "$MODE" = selective ]; then
@@ -494,7 +494,7 @@ if [ "$MODE" = selective ]; then
   # The HostRegexp rule for every subdomain moved with the domain, and the
   # restore said in its DNS warning that *.raw-new.e2e.test needs DNS.
   got=$(on "$DST" "curl -fsS --resolve shop.$RAW_HOST:80:127.0.0.1 http://shop.$RAW_HOST/" || true)
-  echo "$got" | grep -q 'app=lab-raw' && echo "ok  raw compose app answers on a subdomain (shop.$RAW_HOST): its HostRegexp rule moved" ||
+  grep -q 'app=lab-raw' <<<"$got" && echo "ok  raw compose app answers on a subdomain (shop.$RAW_HOST): its HostRegexp rule moved" ||
     { echo "BAD raw compose app on shop.$RAW_HOST: '$got'"; fail=1; }
   if grep -q 'subdomains moved' /tmp/cm-e2e-restore.log && grep -q "A  \*\.$RAW_HOST" /tmp/cm-e2e-restore.log; then
     echo "ok  the restore warned that *.$RAW_HOST needs a DNS record"
