@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -512,17 +513,47 @@ func (b *backupper) fromContainers(ctx context.Context, r coolify.Resource) erro
 				b.addVolume(ctx, m.Name, r.UUID)
 			}
 		}
-		switch {
-		case b.wantImages(r):
-			b.addImage(c.Image, r.UUID)
-		case b.need != nil:
-			b.addNeeded(ctx, r, c.Image, composeServiceOf(c))
+		for _, ref := range containerImageRefs(c.Image,
+			func() string { s, _ := docker.Image(ctx, c.ID); return s },
+			func(ref string) bool { return docker.ImageSize(ctx, ref) >= 0 }) {
+			switch {
+			case b.wantImages(r):
+				b.addImage(ref, r.UUID)
+			case b.need != nil:
+				b.addNeeded(ctx, r, ref, composeServiceOf(c))
+			}
 		}
 	}
 	if r.Table == "applications" && (b.wantImages(r) || b.need != nil && b.need.keepsBuilt(r)) {
 		b.addDeployedImages(ctx, r)
 	}
 	return nil
+}
+
+var bareImageID = regexp.MustCompile(`^(sha256:)?[0-9a-f]{12,64}$`)
+
+// containerImageRefs returns the images to store for a container. Docker shows
+// a bare ID instead of the name once that name was removed or moved to a newer
+// build. The compose file and the database load on the target still ask for
+// the name, so what the name stands for on this server is stored as well; the
+// ID itself only when it is still here. If neither is, the name is returned, so
+// the backup reports it.
+func containerImageRefs(shown string, configured func() string, local func(string) bool) []string {
+	if !bareImageID.MatchString(shown) {
+		return []string{shown}
+	}
+	name := configured()
+	if name == "" || name == shown {
+		return []string{shown}
+	}
+	var refs []string
+	if local(shown) {
+		refs = append(refs, shown)
+	}
+	if local(name) || len(refs) == 0 {
+		refs = append(refs, name)
+	}
+	return refs
 }
 
 // addNeeded stores an image of a data backup only when the new server could
@@ -746,7 +777,7 @@ func (b *backupper) measure(ctx context.Context, st *Step) error {
 			st.SetDetail("image " + it.img.Refs[0])
 			n := docker.ImageSize(ctx, it.img.Refs[0])
 			if n < 0 {
-				b.pr.Warn("image %s is not present locally; skipped", it.img.Refs[0])
+				b.pr.Warn("image %s is no longer on this server, so it is NOT in this backup and a restore elsewhere may fail: build or pull it here, then back up again", it.img.Refs[0])
 				it.kind = "skip"
 				continue
 			}
