@@ -151,7 +151,13 @@ for i in $(seq 1 180); do
   [ "$i" = 180 ] && { echo "$up"; docker exec -i "$SRC" bash -s <"$HERE/e2e_diag.sh" 2>&1 | sed 's/^/diag| /' || true; setup_fail "source resources did not start"; }
   sleep 5
 done
-got=$(on "$SRC" "curl -fsS --resolve raw-old.e2e.test:80:127.0.0.1 http://raw-old.e2e.test/" || true)
+# The proxy picks up a container a moment after it is healthy.
+got=""
+for i in $(seq 1 24); do
+  got=$(on "$SRC" "curl -fsS --resolve raw-old.e2e.test:80:127.0.0.1 http://raw-old.e2e.test/" 2>/dev/null || true)
+  [ -n "$got" ] && break
+  sleep 5
+done
 grep -q 'app_url=http://raw-old.e2e.test' <<<"$got" || setup_fail "the raw compose app does not answer on the source: '$got'"
 got=$(on "$SRC" "curl -fsS --resolve shop.raw-old.e2e.test:80:127.0.0.1 http://shop.raw-old.e2e.test/" || true)
 grep -q 'app=lab-raw' <<<"$got" || setup_fail "the raw compose app does not answer on a subdomain on the source: '$got'"
