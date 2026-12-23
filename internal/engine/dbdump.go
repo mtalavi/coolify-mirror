@@ -3,6 +3,7 @@ package engine
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -111,6 +112,8 @@ func detectDump(ctx context.Context, id, owner string) (*DumpEntry, string) {
 	}
 	var engine, dataDir string
 	switch {
+	case envValue(ci.Env, "POSTGRES_USER_FILE") != "":
+		return nil, "" // the user is only known inside: its files are copied
 	case envValue(ci.Env, "POSTGRES_PASSWORD", "POSTGRES_USER") != "" && has("pg_dumpall"):
 		engine = EnginePostgres
 		dataDir = envValue(ci.Env, "PGDATA")
@@ -274,6 +277,27 @@ const (
 	mysqlClient   = mysqlLocal + `P="${MARIADB_ROOT_PASSWORD:-$MYSQL_ROOT_PASSWORD}"; C=$(command -v mariadb || command -v mysql); MYSQL_PWD="$P" `
 )
 
+// loadEnv is the environment of the temporary container. Variables that name
+// a file (POSTGRES_PASSWORD_FILE=/run/secrets/db) are dropped: that file comes
+// from another volume or a secret the temporary container does not have, and
+// the image refuses to start without it. A password read that way is replaced
+// by a throwaway one; the dump then sets the real one, which it contains.
+func loadEnv(env []string, throwaway string) []string {
+	var out []string
+	for _, kv := range env {
+		k, _, _ := strings.Cut(kv, "=")
+		base, isFile := strings.CutSuffix(k, "_FILE")
+		if !isFile || !(strings.HasPrefix(k, "POSTGRES_") || strings.HasPrefix(k, "MYSQL_") || strings.HasPrefix(k, "MARIADB_")) {
+			out = append(out, kv)
+			continue
+		}
+		if strings.HasSuffix(base, "_PASSWORD") && envValue(env, base) == "" {
+			out = append(out, base+"="+throwaway)
+		}
+	}
+	return out
+}
+
 // loadDump initialises the (empty) data volume with a temporary container of
 // the same image and environment, loads the dump and stops it cleanly.
 // rename maps source names to target names (copy mode).
@@ -285,7 +309,7 @@ func loadDump(ctx context.Context, d pendingDump, rename func(string) string, st
 		return err
 	}
 	defer os.Remove(envFile.Name())
-	for _, kv := range d.Env {
+	for _, kv := range loadEnv(d.Env, rand.Text()) {
 		if !strings.ContainsAny(kv, "\n\r") {
 			fmt.Fprintln(envFile, kv)
 		}
