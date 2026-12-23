@@ -181,6 +181,61 @@ func (l *imageLoader) finish() error {
 	return werr
 }
 
+// pinnedName returns, for an image reference pinned to a digest
+// (postgres:17@sha256:...), the digest and a name that keeps the image findable
+// by that reference. ok is false for every other reference.
+func pinnedName(ref string) (digest, name string, ok bool) {
+	repo, digest, ok := strings.Cut(ref, "@")
+	hex := strings.TrimPrefix(digest, "sha256:")
+	if !ok || repo == "" || !bareImageID.MatchString(digest) || len(hex) != 64 {
+		return "", "", false
+	}
+	if i := strings.LastIndex(repo, ":"); i > strings.LastIndex(repo, "/") {
+		repo = repo[:i]
+	}
+	return digest, repo + ":digest-" + hex[:12], true
+}
+
+// loadedNames lists what to name after loading an image: the reference its
+// containers use, the image ID and the name to add.
+func loadedNames(img ImageEntry) [][3]string {
+	var out [][3]string
+	for _, ref := range img.Refs {
+		if digest, name, ok := pinnedName(ref); ok {
+			out = append(out, [3]string{ref, digest, name})
+		}
+	}
+	for ref, id := range img.Names {
+		name := ref
+		if _, n, ok := pinnedName(ref); ok {
+			name = n
+		}
+		out = append(out, [3]string{ref, id, name})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i][0] < out[j][0] })
+	return out
+}
+
+// nameLoadedImages names the images that were saved by digest or by ID.
+// `docker save` stores no name for them, so after `docker load` the image is
+// there but Docker does not find it under the reference its container uses
+// and tries to download it. Docker finds repo@digest as soon as any name of
+// that repo points to the image. A name this server already has is left alone.
+func nameLoadedImages(ctx context.Context, img ImageEntry, warn func(string)) {
+	for _, n := range loadedNames(img) {
+		ref, id, name := n[0], n[1], n[2]
+		if docker.ImageSize(ctx, ref) >= 0 {
+			continue
+		}
+		if docker.ImageSize(ctx, id) >= 0 {
+			_ = docker.Tag(ctx, id, name)
+		}
+		if docker.ImageSize(ctx, ref) < 0 {
+			warn(fmt.Sprintf("the image %s was loaded, but Docker on this server does not find it by that name: Docker tries to download it when it starts", ref))
+		}
+	}
+}
+
 // extractArchive streams the backup once and writes every entry to its place.
 func extractArchive(ctx context.Context, f *Fetched, xp extractPlan, pr *Progress, undo *undoLog) (err error) {
 	r, err := archive.Open(f.Path, f.Key)
@@ -207,6 +262,7 @@ func extractArchive(ctx context.Context, f *Fetched, xp extractPlan, pr *Progres
 	var loader *imageLoader
 	var loaderStep *Step
 	loaderGroup := ""
+	var loaderImg ImageEntry
 	finishPath := func() {
 		if curPath != nil && curPath.ex != nil {
 			_ = curPath.ex.Finish()
@@ -231,6 +287,9 @@ func extractArchive(ctx context.Context, f *Fetched, xp extractPlan, pr *Progres
 		}
 		err := loader.finish()
 		loader = nil
+		if err == nil {
+			nameLoadedImages(ctx, loaderImg, warn)
+		}
 		if loaderStep != nil {
 			if err != nil {
 				loaderStep.Fail(err)
@@ -363,6 +422,10 @@ func extractArchive(ctx context.Context, f *Fetched, xp extractPlan, pr *Progres
 				}
 				loaderStep.Begin("docker load")
 				loader = startLoader(ctx)
+				loaderImg = ImageEntry{}
+				if idx >= 0 && idx < len(f.Manifest.Images) {
+					loaderImg = f.Manifest.Images[idx]
+				}
 			}
 			if loader == nil {
 				continue

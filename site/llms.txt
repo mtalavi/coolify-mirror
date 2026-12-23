@@ -2,7 +2,7 @@
 
 > Coolify Mirror (coolify-mirror) is a free, open-source (MIT) command-line tool for backup, live backup and migration of Coolify. It migrates Coolify apps between servers: it backs up one app, one or more projects, or a whole Coolify server, and restores it on another Coolify with one pasted command. Apps, databases, volumes, environment variables, secrets, domains, images and proxy settings arrive running and verified. Works with Coolify v4.3, v4.4, v4.5, v4.6 and v4.7 (both servers on the same version), on Linux amd64 and arm64. Not affiliated with Coolify or coolLabs.
 
-Current version: 1.11.2. Tested with Coolify 4.3.23, 4.3.24, 4.4.2, 4.4.6, 4.4.7, 4.5.0, 4.5.1, 4.5.3, 4.6.0, 4.7.0, 4.7.3, 4.7.5, 4.7.6, 4.7.7, 4.7.8, 4.7.9, 4.7.10 and 4.7.11; every new Coolify release is tested automatically every day.
+Current version: 1.11.3. Tested with Coolify 4.3.23, 4.3.24, 4.4.2, 4.4.6, 4.4.7, 4.5.0, 4.5.1, 4.5.3, 4.6.0, 4.7.0, 4.7.3, 4.7.5, 4.7.6, 4.7.7, 4.7.8, 4.7.9, 4.7.10, 4.7.11 and 4.7.13; every new Coolify release is tested automatically every day.
 
 ## How to migrate Coolify to a new server
 
@@ -80,6 +80,10 @@ Coolify 4.7.7 to 4.7.10 (2026-11-25 to 2026-11-28) add compose include files (Co
 ## Coolify 4.7.6 validation
 
 Coolify 4.7.6 (2026-11-19) only updates the panel image: PHP, nginx and a PHP-FPM listener bound to loopback, with no database or application change. Mirror 1.10.4 passed the real selective and full off-site restore lab on fresh 4.7.6 installs unchanged; no new release was needed.
+
+## Mirror 1.11.3
+
+Mirror 1.11.3 (2026-12-23): A container can keep running after its image was removed from the server, for example by a cleanup. Docker then shows only an ID, and the backup skipped that image with a short note, even when the image was there again under its name. A whole-server restore stopped when it wanted to start that database to load its dump. The backup now also looks the image up by its name, and if it is really gone it says plainly that the backup is incomplete and what to do. The same whole-server restore on a server without internet showed a second case: an image pinned to a digest (postgres:17@sha256:…) lost its name when it was loaded, so Docker tried to download it. The restore now names it again. Two more cases came up in the same test and are fixed: an image whose name had moved to a newer build gets its name back, and a database that reads its password from a file (POSTGRES_PASSWORD_FILE) can be loaded on the new server. After that, two production servers with 14 and 31 resources were restored completely on isolated servers without internet.
 
 ## Mirror 1.11.2
 

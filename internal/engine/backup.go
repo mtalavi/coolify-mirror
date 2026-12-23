@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -112,6 +114,7 @@ type backupper struct {
 	pathSeen  map[string]bool
 	volSeen   map[string]bool
 	imgSeen   map[string]bool
+	imgNames  map[string]string // name a container uses, gone on this server -> image ID
 	leftSeen  map[string]bool
 	needDone  func()
 }
@@ -401,6 +404,20 @@ func (b *backupper) addVolume(ctx context.Context, name, owner string) {
 	b.items = append(b.items, &saveItem{kind: "volume", mountpoint: v.Mountpoint, vol: entry})
 }
 
+// namesOf picks the lost names whose image is one of refs (nil when none).
+func namesOf(lost map[string]string, refs []string) map[string]string {
+	var out map[string]string
+	for name, id := range lost {
+		if slices.Contains(refs, id) {
+			if out == nil {
+				out = map[string]string{}
+			}
+			out[name] = id
+		}
+	}
+	return out
+}
+
 func (b *backupper) addImage(ref, owner string) {
 	if ref == "" || b.imgSeen[ref] {
 		return
@@ -512,17 +529,55 @@ func (b *backupper) fromContainers(ctx context.Context, r coolify.Resource) erro
 				b.addVolume(ctx, m.Name, r.UUID)
 			}
 		}
-		switch {
-		case b.wantImages(r):
-			b.addImage(c.Image, r.UUID)
-		case b.need != nil:
-			b.addNeeded(ctx, r, c.Image, composeServiceOf(c))
+		refs, lost := containerImageRefs(c.Image,
+			func() string { s, _ := docker.Image(ctx, c.ID); return s },
+			func(ref string) bool { return docker.ImageSize(ctx, ref) >= 0 })
+		if lost != "" {
+			if b.imgNames == nil {
+				b.imgNames = map[string]string{}
+			}
+			b.imgNames[lost] = refs[0]
+		}
+		for _, ref := range refs {
+			switch {
+			case b.wantImages(r):
+				b.addImage(ref, r.UUID)
+			case b.need != nil:
+				b.addNeeded(ctx, r, ref, composeServiceOf(c))
+			}
 		}
 	}
 	if r.Table == "applications" && (b.wantImages(r) || b.need != nil && b.need.keepsBuilt(r)) {
 		b.addDeployedImages(ctx, r)
 	}
 	return nil
+}
+
+var bareImageID = regexp.MustCompile(`^(sha256:)?[0-9a-f]{12,64}$`)
+
+// containerImageRefs returns the images to store for a container. Docker shows
+// a bare ID instead of the name once that name was removed or moved to a newer
+// build. The compose file and the database load on the target still ask for
+// the name, so what the name stands for on this server is stored as well; the
+// ID itself only when it is still here. If neither is, the name is returned, so
+// the backup reports it. lost is the name when only the ID (refs[0]) is left:
+// the restore gives the image that name again.
+func containerImageRefs(shown string, configured func() string, local func(string) bool) (refs []string, lost string) {
+	if !bareImageID.MatchString(shown) {
+		return []string{shown}, ""
+	}
+	name := configured()
+	if name == "" || name == shown {
+		return []string{shown}, ""
+	}
+	byID, byName := local(shown), local(name)
+	switch {
+	case byID && byName:
+		return []string{shown, name}, ""
+	case byID:
+		return []string{shown}, name
+	}
+	return []string{name}, ""
 }
 
 // addNeeded stores an image of a data backup only when the new server could
@@ -746,7 +801,7 @@ func (b *backupper) measure(ctx context.Context, st *Step) error {
 			st.SetDetail("image " + it.img.Refs[0])
 			n := docker.ImageSize(ctx, it.img.Refs[0])
 			if n < 0 {
-				b.pr.Warn("image %s is not present locally; skipped", it.img.Refs[0])
+				b.pr.Warn("image %s is no longer on this server, so it is NOT in this backup and a restore elsewhere may fail: build or pull it here, then back up again", it.img.Refs[0])
 				it.kind = "skip"
 				continue
 			}
@@ -793,6 +848,7 @@ func (b *backupper) measure(ctx context.Context, st *Step) error {
 		case "volume":
 			b.man.Volumes = append(b.man.Volumes, it.vol)
 		case "image":
+			it.img.Names = namesOf(b.imgNames, it.img.Refs)
 			b.man.Images = append(b.man.Images, it.img)
 		case "dump":
 			b.man.Dumps = append(b.man.Dumps, *it.dump)

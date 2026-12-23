@@ -10,7 +10,7 @@ import (
 )
 
 // Version of this tool (set at build time with -ldflags).
-var Version = "1.11.2"
+var Version = "1.11.3"
 
 // FormatName identifies the backup layout.
 const FormatName = "github.com/mtalavi/coolify-mirror/1"
@@ -120,6 +120,9 @@ type ImageEntry struct {
 	Refs  []string `json:"refs"`
 	Size  int64    `json:"size"`
 	Owner string   `json:"owner,omitempty"`
+	// Names maps a name the resource still uses, but that was removed on the
+	// source, to the image ID in Refs it stands for. A restore puts it back.
+	Names map[string]string `json:"names,omitempty"`
 }
 
 // HostRequirement describes a root-owned host prerequisite used by a resource.
