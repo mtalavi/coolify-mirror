@@ -83,7 +83,7 @@ Coolify 4.7.6 (2026-11-19) only updates the panel image: PHP, nginx and a PHP-FP
 
 ## Mirror 1.11.3
 
-Mirror 1.11.3 (2026-12-23): A container can keep running after its image was removed from the server, for example by a cleanup. Docker then shows only an ID, and the backup skipped that image with a short note, even when the image was there again under its name. A whole-server restore stopped when it wanted to start that database to load its dump. The backup now also looks the image up by its name, and if it is really gone it says plainly that the backup is incomplete and what to do.
+Mirror 1.11.3 (2026-12-23): A container can keep running after its image was removed from the server, for example by a cleanup. Docker then shows only an ID, and the backup skipped that image with a short note, even when the image was there again under its name. A whole-server restore stopped when it wanted to start that database to load its dump. The backup now also looks the image up by its name, and if it is really gone it says plainly that the backup is incomplete and what to do. The same whole-server restore on a server without internet showed a second case: an image pinned to a digest (postgres:17@sha256:…) lost its name when it was loaded, so Docker tried to download it. The restore now names it again.
 
 ## Mirror 1.11.2
 
