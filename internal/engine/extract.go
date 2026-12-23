@@ -181,6 +181,41 @@ func (l *imageLoader) finish() error {
 	return werr
 }
 
+// pinnedName returns, for an image reference pinned to a digest
+// (postgres:17@sha256:...), the digest and a name that keeps the image findable
+// by that reference. ok is false for every other reference.
+func pinnedName(ref string) (digest, name string, ok bool) {
+	repo, digest, ok := strings.Cut(ref, "@")
+	hex := strings.TrimPrefix(digest, "sha256:")
+	if !ok || repo == "" || !bareImageID.MatchString(digest) || len(hex) != 64 {
+		return "", "", false
+	}
+	if i := strings.LastIndex(repo, ":"); i > strings.LastIndex(repo, "/") {
+		repo = repo[:i]
+	}
+	return digest, repo + ":digest-" + hex[:12], true
+}
+
+// namePinnedImages names the images that were saved by digest. `docker save`
+// stores no name for them, so after `docker load` the image is there but
+// Docker does not find it under the reference its container uses and tries to
+// download it. Docker finds repo@digest as soon as any name of that repo
+// points to the image; a name of its own never moves a tag of another image.
+func namePinnedImages(ctx context.Context, refs []string, warn func(string)) {
+	for _, ref := range refs {
+		digest, name, ok := pinnedName(ref)
+		if !ok || docker.ImageSize(ctx, ref) >= 0 {
+			continue
+		}
+		if docker.ImageSize(ctx, digest) >= 0 {
+			_ = docker.Tag(ctx, digest, name)
+		}
+		if docker.ImageSize(ctx, ref) < 0 {
+			warn(fmt.Sprintf("the image %s was loaded, but this server's Docker does not keep digests: Docker downloads it again when it starts", ref))
+		}
+	}
+}
+
 // extractArchive streams the backup once and writes every entry to its place.
 func extractArchive(ctx context.Context, f *Fetched, xp extractPlan, pr *Progress, undo *undoLog) (err error) {
 	r, err := archive.Open(f.Path, f.Key)
@@ -207,6 +242,7 @@ func extractArchive(ctx context.Context, f *Fetched, xp extractPlan, pr *Progres
 	var loader *imageLoader
 	var loaderStep *Step
 	loaderGroup := ""
+	var loaderRefs []string
 	finishPath := func() {
 		if curPath != nil && curPath.ex != nil {
 			_ = curPath.ex.Finish()
@@ -231,6 +267,9 @@ func extractArchive(ctx context.Context, f *Fetched, xp extractPlan, pr *Progres
 		}
 		err := loader.finish()
 		loader = nil
+		if err == nil {
+			namePinnedImages(ctx, loaderRefs, warn)
+		}
 		if loaderStep != nil {
 			if err != nil {
 				loaderStep.Fail(err)
@@ -363,6 +402,10 @@ func extractArchive(ctx context.Context, f *Fetched, xp extractPlan, pr *Progres
 				}
 				loaderStep.Begin("docker load")
 				loader = startLoader(ctx)
+				loaderRefs = nil
+				if idx >= 0 && idx < len(f.Manifest.Images) {
+					loaderRefs = f.Manifest.Images[idx].Refs
+				}
 			}
 			if loader == nil {
 				continue
